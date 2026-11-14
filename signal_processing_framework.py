@@ -2,16 +2,107 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 import matplotlib.pyplot as plt
 import math
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+import io
+import contextlib
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from test import AddSignalSamplesAreEqual, MultiplySignalByConst, SignalSamplesAreEqual
 from QuanTest1 import QuantizationTest1
 from QuanTest2 import QuantizationTest2
+from ConvTest import ConvTest
+from Shift_Fold_Signal import Shift_Fold_Signal
 
 signals = []
 signal_names = []
 frequency_state = None
 frequency_window = None
 frequency_figure = None
+
+# ==================== THEME AND COLORS ====================
+# Two themes (dark "oscilloscope" and light). Every task has its own accent color,
+# used for its buttons, its group border and the plot line of the results it produces.
+THEMES = {
+    "dark": {
+        "bg": "#070d1a", "panel": "#0e1730", "panel2": "#15213f", "fg": "#d6e4ff", "muted": "#7c8fb3",
+        "plot_bg": "#03070f", "grid": "#1d2c4d", "entry": "#0a1226", "select": "#22345f",
+        "ok": "#39ff88", "error": "#ff5c7a", "info": "#7dd3fc", "btn_text": "#04101f", "glow": True,
+        "tasks": {1: "#38bdf8", 2: "#2dd4bf", 3: "#fb923c", 4: "#a78bfa", 5: "#f472b6"},
+        "palette": ["#39ff88", "#38bdf8", "#fbbf24", "#f472b6", "#a78bfa", "#fb923c", "#2dd4bf", "#f87171"],
+    },
+    "light": {
+        "bg": "#eef3fb", "panel": "#ffffff", "panel2": "#e1e9f7", "fg": "#14213d", "muted": "#5b6b8c",
+        "plot_bg": "#ffffff", "grid": "#d5deee", "entry": "#ffffff", "select": "#c7d8f5",
+        "ok": "#0f9d58", "error": "#d93251", "info": "#0369a1", "btn_text": "#ffffff", "glow": False,
+        "tasks": {1: "#0369a1", 2: "#0f766e", 3: "#c2410c", 4: "#6d28d9", 5: "#be185d"},
+        "palette": ["#0f9d58", "#0369a1", "#b45309", "#be185d", "#6d28d9", "#c2410c", "#0f766e", "#b91c1c"],
+    },
+}
+current_theme = "dark"
+TASK_NAMES = {1: "Basic", 2: "Additional", 3: "Frequency", 4: "Time Domain", 5: "Convolution"}
+
+# Remembers what the plot area is showing, so a theme change can redraw it
+last_view = {"kind": "list"}
+
+# T("bg") returns the color called "bg" in the current theme
+def T(key):
+    return THEMES[current_theme][key]
+
+def task_color(task):
+    return THEMES[current_theme]["tasks"][task]
+
+def trace_color(position):
+    palette = THEMES[current_theme]["palette"]
+    return palette[position % len(palette)]
+
+# Mix a color with white (amount 0 = same color, 1 = white). Used for button hover colors.
+def lighten(hex_color, amount):
+    hex_color = hex_color.lstrip("#")
+    channels = [int(hex_color[i:i + 2], 16) for i in (0, 2, 4)]
+    channels = [int(value + (255 - value) * amount) for value in channels]
+    return "#%02x%02x%02x" % tuple(channels)
+
+# Give one matplotlib axes the colors of the current theme
+def style_axes(ax):
+    ax.set_facecolor(T("plot_bg"))
+    ax.tick_params(colors=T("muted"))
+    for spine in ax.spines.values():
+        spine.set_color(T("grid"))
+    ax.title.set_color(T("fg"))
+    ax.xaxis.label.set_color(T("muted"))
+    ax.yaxis.label.set_color(T("muted"))
+    ax.grid(True, color=T("grid"), linewidth=0.8)
+    legend = ax.get_legend()
+    if legend is not None:
+        legend.get_frame().set_facecolor(T("panel"))
+        legend.get_frame().set_edgecolor(T("grid"))
+        for text in legend.get_texts():
+            text.set_color(T("fg"))
+
+def style_figure(fig):
+    fig.set_facecolor(T("bg"))
+    for ax in fig.axes:
+        style_axes(ax)
+
+def style_plot():
+    style_figure(figure)
+    # keep titles and axis labels from overlapping
+    try:
+        figure.tight_layout(h_pad=2.5)
+    except ValueError:
+        pass
+
+# Continuous-style plot. In the dark theme a wide faint copy of the line is drawn underneath
+# to give the glowing look of an oscilloscope trace.
+def draw_trace(ax, indices, samples, color, label=None):
+    if T("glow"):
+        ax.plot(indices, samples, color=color, linewidth=7, alpha=0.12)
+    ax.plot(indices, samples, marker="o", markersize=4, linewidth=1.6, color=color, label=label)
+
+# Discrete (stem) plot
+def draw_stems(ax, indices, samples, color, label=None):
+    markerline, stemlines, baseline = ax.stem(indices, samples, label=label)
+    plt.setp(markerline, color=color, markersize=4)
+    plt.setp(stemlines, color=color)
+    plt.setp(baseline, color=T("muted"))
 
 # ==================== COMMON FUNCTIONS ====================
 
@@ -28,19 +119,22 @@ def read_signal_file(file_name):
                 samples.append(float(parts[1]))
     return indices, samples
 
-def show_result(indices, samples, title):
+def show_result(indices, samples, title, task=None):
+    global last_view
+    last_view = {"kind": "result", "indices": indices[:], "samples": samples[:],
+                 "title": title, "task": task}
+    color = task_color(task or 1)
     ax1.clear()
     ax2.clear()
-    ax1.plot(indices, samples, marker="o")
-    ax2.stem(indices, samples)
+    draw_trace(ax1, indices, samples, color)
+    draw_stems(ax2, indices, samples, color)
     ax1.set_title(title + " - Continuous")
     ax2.set_title(title + " - Discrete")
     ax1.set_xlabel("Index")
     ax2.set_xlabel("Index")
     ax1.set_ylabel("Amplitude")
     ax2.set_ylabel("Amplitude")
-    ax1.grid()
-    ax2.grid()
+    style_plot()
     canvas.draw()
 
 def read_signal():
@@ -64,28 +158,43 @@ def read_signal():
     display_selected_signals()
 
 def display_selected_signals():
+    global last_view
+    last_view = {"kind": "list"}
     selected = signal_list.curselection()
     ax1.clear()
     ax2.clear()
-    for index in selected:
+    for position, index in enumerate(selected):
         indices = signals[index]["indices"]
         samples = signals[index]["samples"]
-        ax1.plot(indices, samples, marker="o", label=signal_names[index])
-        ax2.stem(indices, samples, label=signal_names[index])
+        # One selected result keeps the color of its task; several signals get different colors
+        if len(selected) == 1 and signals[index].get("task"):
+            color = task_color(signals[index]["task"])
+        else:
+            color = trace_color(position)
+        draw_trace(ax1, indices, samples, color, label=signal_names[index])
+        draw_stems(ax2, indices, samples, color, label=signal_names[index])
     ax1.set_title("Continuous Representation")
     ax2.set_title("Discrete Representation")
     ax1.set_xlabel("Index")
     ax2.set_xlabel("Index")
     ax1.set_ylabel("Amplitude")
     ax2.set_ylabel("Amplitude")
-    ax1.grid()
-    ax2.grid()
     if selected:
         ax1.legend()
         ax2.legend()
+    style_plot()
     canvas.draw()
 
+# Redraw whatever was on screen (used after the theme changes)
+def replay_last_view():
+    if last_view["kind"] == "result":
+        show_result(last_view["indices"], last_view["samples"], last_view["title"], last_view["task"])
+    else:
+        display_selected_signals()
+
 def clear_signals():
+    global last_view
+    last_view = {"kind": "list"}
     signals.clear()
     signal_names.clear()
     signal_list.delete(0, tk.END)
@@ -93,7 +202,9 @@ def clear_signals():
     ax2.clear()
     ax1.set_title("Continuous Representation")
     ax2.set_title("Discrete Representation")
+    style_plot()
     canvas.draw()
+    set_status("All signals cleared.")
 
 # ==================== TASK 1 ====================
 
@@ -123,7 +234,7 @@ def addition():
     if indices is None:
         messagebox.showwarning("Addition", "Signals must have matching indices.")
         return
-    show_result(indices, samples, "Addition Result")
+    show_result(indices, samples, "Addition Result", 1)
     return indices, samples
 
 # Multiplication
@@ -143,7 +254,7 @@ def multiplication():
     if constant is None:
         return
     indices, samples = multiply_signal(signal["indices"], signal["samples"], constant)
-    show_result(indices, samples, "Multiplication Result")
+    show_result(indices, samples, "Multiplication Result", 1)
     return indices, samples
 
 # ==================== TASK 2 ====================
@@ -170,7 +281,7 @@ def subtraction():
     if indices is None:
         messagebox.showwarning("Subtraction", "Signals must have matching indices.")
         return
-    show_result(indices, samples, "Subtraction Result")
+    show_result(indices, samples, "Subtraction Result", 2)
     return indices, samples
 
 # Squaring
@@ -187,7 +298,7 @@ def squaring():
         return
     signal = signals[selected[0]]
     indices, samples = square_signal(signal["indices"], signal["samples"])
-    show_result(indices, samples, "Squared Signal")
+    show_result(indices, samples, "Squared Signal", 2)
     return indices, samples
 
 # Normalization
@@ -217,7 +328,7 @@ def normalization():
         return
     signal = signals[selected[0]]
     indices, samples = normalize_signal(signal["indices"], signal["samples"], mode)
-    show_result(indices, samples, "Normalized Signal (" + mode + ")")
+    show_result(indices, samples, "Normalized Signal (" + mode + ")", 2)
     return indices, samples
 
 # Accumulation
@@ -236,7 +347,7 @@ def accumulation():
         return
     signal = signals[selected[0]]
     indices, samples = accumulate_signal(signal["indices"], signal["samples"])
-    show_result(indices, samples, "Accumulated Signal")
+    show_result(indices, samples, "Accumulated Signal", 2)
     return indices, samples
 
 # ==================== QUANTIZATION ====================
@@ -268,6 +379,7 @@ def quantize_signal(indices, samples, levels):
 def show_quantization_details(indices, samples, intervals, encoded, quantized, errors):
     details_window = tk.Toplevel(window)
     details_window.title("Quantization Results")
+    details_window.configure(bg=T("bg"))
     details_window.geometry("1150x600")
     details_window.minsize(850, 450)
     main_frame = ttk.Frame(details_window, padding=10)
@@ -299,13 +411,14 @@ def show_quantization_details(indices, samples, intervals, encoded, quantized, e
     plot_frame = ttk.LabelFrame(main_frame, text="Quantization Error Graph", padding=5)
     plot_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
     error_figure, error_ax = plt.subplots(figsize=(5, 4))
-    error_ax.plot(indices, errors, linewidth=1)
-    error_ax.axhline(0, linestyle="--", linewidth=0.8)
+    error_ax.plot(indices, errors, linewidth=1, color=task_color(2))
+    error_ax.axhline(0, linestyle="--", linewidth=0.8, color=T("muted"))
     error_ax.set_title("Quantization Error")
     error_ax.set_xlabel("Sample Index (n)")
     error_ax.set_ylabel("Error e[n]")
     error_ax.grid(True)
     error_figure.tight_layout()
+    style_figure(error_figure)
     error_canvas = FigureCanvasTkAgg(error_figure, master=plot_frame)
     error_canvas.draw()
     error_canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
@@ -340,7 +453,7 @@ def quantization():
     print("Encoded values:", encoded)
     print("Quantized values:", quantized)
     print("Quantization errors:", errors)
-    show_result(signal["indices"], quantized, "Quantized Signal")
+    show_result(signal["indices"], quantized, "Quantized Signal", 2)
     show_quantization_details(signal["indices"], signal["samples"], interval, encoded, quantized, errors)
     return interval, encoded, quantized, errors
 
@@ -411,10 +524,10 @@ def run_task3_tests():
     print("\n===== TASK 3 TESTS: DFT / IDFT / REMOVE DC =====")
     try:
         # DFT: compare the calculated magnitude and phase with the reference file
-        indices, samples = read_signal_file("Test Cases/DFT/input_Signal_DFT.txt")
+        indices, samples = read_signal_file("resources/Task3/Test Cases/DFT/input_Signal_DFT.txt")
         spectrum = calculate_dft(samples)
         expected_amplitudes, expected_phases = read_amplitude_phase_file(
-            "Test Cases/DFT/Output_Signal_DFT_A,Phase.txt"
+            "resources/Task3/Test Cases/DFT/Output_Signal_DFT_A,Phase.txt"
         )
         actual_amplitudes = [abs(value) for value in spectrum]
         actual_phases = [0.0 if abs(value) < 1e-12 else math.atan2(value.imag, value.real)
@@ -424,7 +537,7 @@ def run_task3_tests():
 
         # IDFT: convert the reference amplitude/phase pairs back to complex values
         input_amplitudes, input_phases = read_amplitude_phase_file(
-            "Test Cases/IDFT/Input_Signal_IDFT_A,Phase.txt"
+            "resources/Task3/Test Cases/IDFT/Input_Signal_IDFT_A,Phase.txt"
         )
         input_spectrum = []
         for i in range(len(input_amplitudes)):
@@ -434,20 +547,20 @@ def run_task3_tests():
                                           amplitude * math.sin(phase)))
         reconstructed_samples = calculate_idft(input_spectrum)
         expected_indices, expected_samples = read_signal_file(
-            "Test Cases/IDFT/Output_Signal_IDFT.txt"
+            "resources/Task3/Test Cases/IDFT/Output_Signal_IDFT.txt"
         )
         compare_test_values("IDFT", reconstructed_samples, expected_samples, 0.001)
 
         # Remove DC: set F(0) to zero and reconstruct the time-domain signal
         dc_indices, dc_samples = read_signal_file(
-            "Remove DC component/DC_component_input.txt"
+            "resources/Task3/Remove DC component/DC_component_input.txt"
         )
         dc_spectrum = calculate_dft(dc_samples)
         dc_spectrum[0] = 0j
         dc_result = calculate_idft(dc_spectrum)
         compare_test_signal(
             "Remove DC Component", dc_indices, dc_result,
-            "Remove DC component/DC_component_output.txt", 0.001
+            "resources/Task3/Remove DC component/DC_component_output.txt", 0.001
         )
     except (OSError, ValueError, IndexError) as error:
         print("Task 3 tests could not be completed:", error)
@@ -499,23 +612,25 @@ def show_frequency_domain():
     close_frequency_window()
     frequency_window = tk.Toplevel(window)
     frequency_window.title("Frequency Domain")
+    frequency_window.configure(bg=T("bg"))
     frequency_window.geometry("900x720")
     frame = ttk.Frame(frequency_window, padding=8)
     frame.pack(fill=tk.BOTH, expand=True)
 
     frequency_figure, (amp_ax, phase_ax) = plt.subplots(2, 1, figsize=(8, 6))
-    amp_ax.plot(frequencies, amplitudes, marker="o", markersize=3)
+    amp_ax.plot(frequencies, amplitudes, marker="o", markersize=3, color=task_color(3))
     amp_ax.set_title("Normalized Amplitude vs Frequency")
     amp_ax.set_xlabel("Frequency (Hz)")
     amp_ax.set_ylabel("Normalized Amplitude")
     amp_ax.set_ylim(0, 1.05)
     amp_ax.grid(True)
-    phase_ax.plot(frequencies, phases, marker="o", markersize=3)
+    phase_ax.plot(frequencies, phases, marker="o", markersize=3, color=task_color(3))
     phase_ax.set_title("Phase vs Frequency")
     phase_ax.set_xlabel("Frequency (Hz)")
     phase_ax.set_ylabel("Phase (degrees)")
     phase_ax.grid(True)
     frequency_figure.tight_layout()
+    style_figure(frequency_figure)
     graph_canvas = FigureCanvasTkAgg(frequency_figure, master=frame)
     graph_canvas.draw()
     graph_canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
@@ -629,7 +744,7 @@ def reconstruct_idft():
     samples = calculate_idft(frequency_state["spectrum"])
     indices = frequency_state["indices"][:]
     name = frequency_state["source_name"] + " IDFT Reconstruction"
-    signals.append({"indices": indices, "samples": samples})
+    signals.append({"indices": indices, "samples": samples, "task": 3})
     signal_names.append(name)
     signal_list.insert(tk.END, name)
     signal_list.selection_clear(0, tk.END)
@@ -637,13 +752,234 @@ def reconstruct_idft():
     display_selected_signals()
     return indices, samples
 
+# ==================== TASK 4: TIME DOMAIN ====================
+
+# Helper: returns the one selected signal, or None (with a warning) if the selection is wrong
+def get_one_selected_signal(title):
+    selected = signal_list.curselection()
+    if len(selected) != 1:
+        messagebox.showwarning(title, "Select exactly one signal.")
+        return None
+    return signals[selected[0]]
+
+# Helper: adds a result to the signal list (so it can be used by the next operation) and plots it
+def add_result_to_list(indices, samples, name, task=4):
+    signals.append({"indices": indices[:], "samples": samples[:], "task": task})
+    signal_names.append(name)
+    signal_list.insert(tk.END, name)
+    signal_list.selection_clear(0, tk.END)
+    signal_list.selection_set(tk.END)
+    show_result(indices, samples, name, task)
+    set_status(name + " added to the signal list (" + str(len(samples)) + " samples).", "ok")
+
+# ---- Smoothing: moving average ----
+# y(n) = (x(n) + x(n+1) + ... + x(n+W-1)) / W  ->  N - W + 1 output samples, indexed from 0
+def moving_average(indices, samples, window):
+    result_samples = []
+    for start in range(len(samples) - window + 1):
+        total = 0
+        for offset in range(window):
+            total += samples[start + offset]
+        result_samples.append(total / window)
+    return list(range(len(result_samples))), result_samples
+
+def smoothing():
+    signal = get_one_selected_signal("Smoothing")
+    if signal is None:
+        return
+    count = len(signal["samples"])
+    window_size = simpledialog.askinteger(
+        "Smoothing", f"Number of points in the average (1 to {count}):",
+        minvalue=1, maxvalue=count)
+    if window_size is None:
+        return
+    indices, samples = moving_average(signal["indices"], signal["samples"], window_size)
+    add_result_to_list(indices, samples, f"Moving Average ({window_size} points)")
+    return indices, samples
+
+# ---- Sharpening: first and second derivative ----
+# First derivative:  y(n) = x(n) - x(n-1)               (the first sample has no x(n-1), so it is skipped)
+def first_derivative(indices, samples):
+    result_indices, result_samples = [], []
+    for i in range(1, len(samples)):
+        result_indices.append(indices[i])
+        result_samples.append(samples[i] - samples[i - 1])
+    return result_indices, result_samples
+
+# Second derivative: y(n) = x(n+1) - 2x(n) + x(n-1)     (the first and last samples are skipped)
+def second_derivative(indices, samples):
+    result_indices, result_samples = [], []
+    for i in range(1, len(samples) - 1):
+        result_indices.append(indices[i])
+        result_samples.append(samples[i + 1] - 2 * samples[i] + samples[i - 1])
+    return result_indices, result_samples
+
+def sharpening_first_derivative():
+    signal = get_one_selected_signal("First Derivative")
+    if signal is None:
+        return
+    if len(signal["samples"]) < 2:
+        messagebox.showwarning("First Derivative", "The signal needs at least 2 samples.")
+        return
+    indices, samples = first_derivative(signal["indices"], signal["samples"])
+    add_result_to_list(indices, samples, "First Derivative")
+    return indices, samples
+
+def sharpening_second_derivative():
+    signal = get_one_selected_signal("Second Derivative")
+    if signal is None:
+        return
+    if len(signal["samples"]) < 3:
+        messagebox.showwarning("Second Derivative", "The signal needs at least 3 samples.")
+        return
+    indices, samples = second_derivative(signal["indices"], signal["samples"])
+    add_result_to_list(indices, samples, "Second Derivative")
+    return indices, samples
+
+# ---- Delaying / advancing by k steps ----
+# Delay by k: y(n) = x(n - k), every index moves k steps to the right
+# Advance by k: y(n) = x(n + k), every index moves k steps to the left
+# Only the indices change; the sample values stay the same.
+def shift_signal(indices, samples, k):
+    return [index + k for index in indices], samples[:]
+
+# ---- Folding: y(n) = x(-n) ----
+# Every index changes sign, then the list is sorted again so the indices are increasing.
+def fold_signal(indices, samples):
+    pairs = sorted(zip([-index for index in indices], samples))
+    return [pair[0] for pair in pairs], [pair[1] for pair in pairs]
+
+def folding():
+    signal = get_one_selected_signal("Folding")
+    if signal is None:
+        return
+    indices, samples = fold_signal(signal["indices"], signal["samples"])
+    add_result_to_list(indices, samples, "Folded Signal")
+    return indices, samples
+
+# Shared by the four delay/advance buttons (direction = +1 delay, -1 advance)
+def shift_with_dialog(title, direction, fold_first):
+    signal = get_one_selected_signal(title)
+    if signal is None:
+        return
+    k = simpledialog.askinteger(title, "Enter the number of steps k (0 or more):", minvalue=0)
+    if k is None:
+        return
+    indices, samples = signal["indices"], signal["samples"]
+    if fold_first:
+        indices, samples = fold_signal(indices, samples)
+    indices, samples = shift_signal(indices, samples, direction * k)
+    kind = "Delayed" if direction > 0 else "Advanced"
+    prefix = "Folded + " if fold_first else ""
+    add_result_to_list(indices, samples, f"{prefix}{kind} by {k}")
+    return indices, samples
+
+def delay_signal():
+    return shift_with_dialog("Delay Signal", 1, False)
+
+def advance_signal():
+    return shift_with_dialog("Advance Signal", -1, False)
+
+def delay_folded_signal():
+    return shift_with_dialog("Delay Folded Signal", 1, True)
+
+def advance_folded_signal():
+    return shift_with_dialog("Advance Folded Signal", -1, True)
+
+# ---- Remove DC component in the time domain: subtract the mean from every sample ----
+def remove_dc_time(indices, samples):
+    mean = sum(samples) / len(samples)
+    return indices[:], [sample - mean for sample in samples]
+
+def remove_dc_time_domain():
+    signal = get_one_selected_signal("Remove DC (Time Domain)")
+    if signal is None:
+        return
+    indices, samples = remove_dc_time(signal["indices"], signal["samples"])
+    add_result_to_list(indices, samples, "DC Removed (Time Domain)")
+    return indices, samples
+
+# ==================== TASK 5: CONVOLUTION ====================
+
+# Direct method: y(n) = sum over k of x1(k) * x2(n - k)
+# The result starts at (first index of x1) + (first index of x2) and has N1 + N2 - 1 samples.
+def convolve_signals(indices1, samples1, indices2, samples2):
+    count = len(samples1) + len(samples2) - 1
+    result_samples = [0] * count
+    for i in range(len(samples1)):
+        for j in range(len(samples2)):
+            result_samples[i + j] += samples1[i] * samples2[j]
+    start = indices1[0] + indices2[0]
+    return list(range(start, start + count)), result_samples
+
+def convolution():
+    selected = signal_list.curselection()
+    if len(selected) != 2:
+        messagebox.showwarning("Convolution", "Select exactly two signals.")
+        return
+    first = signals[selected[0]]
+    second = signals[selected[1]]
+    indices, samples = convolve_signals(first["indices"], first["samples"],
+                                        second["indices"], second["samples"])
+    add_result_to_list(indices, samples, "Convolution Result", 5)
+    return indices, samples
+
+# ==================== TASK 4 AND 5 TESTS ====================
+def run_task4_tests():
+    print("\n===== TASK 4 TESTS: TIME DOMAIN =====")
+    try:
+        # Smoothing: signal1 with 3 points and signal2 with 5 points
+        indices, samples = read_signal_file("resources/task1/inputs/signal1.txt")
+        out_indices, out_samples = moving_average(indices, samples, 3)
+        compare_test_signal("Moving Average (3 points)", out_indices, out_samples,
+                            "resources/task4/moving_average/OutMovAvgTest1.txt")
+        indices, samples = read_signal_file("resources/task1/inputs/signal2.txt")
+        out_indices, out_samples = moving_average(indices, samples, 5)
+        compare_test_signal("Moving Average (5 points)", out_indices, out_samples,
+                            "resources/task4/moving_average/OutMovAvgTest2.txt")
+
+        # Sharpening: for the ramp 1, 2, ..., 100 the first derivative is all 1s and the second is all 0s
+        ramp = [float(value) for value in range(1, 101)]
+        ramp_indices = list(range(len(ramp)))
+        compare_test_values("First Derivative", first_derivative(ramp_indices, ramp)[1], [1] * 99, 0.01)
+        compare_test_values("Second Derivative", second_derivative(ramp_indices, ramp)[1], [0] * 98, 0.01)
+
+        # Folding, delaying and advancing a folded signal (instructor test function)
+        indices, samples = read_signal_file("resources/task4/shift_fold/input_fold.txt")
+        out_indices, out_samples = fold_signal(indices, samples)
+        Shift_Fold_Signal("resources/task4/shift_fold/Output_fold.txt", out_indices, out_samples)
+        out_indices, out_samples = shift_signal(*fold_signal(indices, samples), 500)
+        Shift_Fold_Signal("resources/task4/shift_fold/Output_ShifFoldedby500.txt", out_indices, out_samples)
+        out_indices, out_samples = shift_signal(*fold_signal(indices, samples), -500)
+        Shift_Fold_Signal("resources/task4/shift_fold/Output_ShiftFoldedby-500.txt", out_indices, out_samples)
+
+        # Remove DC in the time domain: same reference files as the frequency-domain version
+        indices, samples = read_signal_file("resources/Task3/Remove DC component/DC_component_input.txt")
+        out_indices, out_samples = remove_dc_time(indices, samples)
+        compare_test_signal("Remove DC (Time Domain)", out_indices, out_samples,
+                            "resources/Task3/Remove DC component/DC_component_output.txt", 0.001)
+    except (OSError, ValueError, IndexError) as error:
+        print("Task 4 tests could not be completed:", error)
+    print("===== TASK 4 TESTS FINISHED =====")
+
+def run_task5_tests():
+    print("\n===== TASK 5 TESTS: CONVOLUTION =====")
+    try:
+        indices1, samples1 = read_signal_file("resources/task5/Input_conv_Sig1.txt")
+        indices2, samples2 = read_signal_file("resources/task5/Input_conv_Sig2.txt")
+        out_indices, out_samples = convolve_signals(indices1, samples1, indices2, samples2)
+        ConvTest(out_indices, out_samples)
+    except (OSError, ValueError, IndexError) as error:
+        print("Task 5 tests could not be completed:", error)
+    print("===== TASK 5 TESTS FINISHED =====")
+
 # ==================== TESTING ====================
 
 def run_tests():
     print("\n===== TASK 1 TESTS =====")
-    s1i, s1 = read_signal_file("resources/task1/inputs/Signal1.txt")
-    s2i, s2 = read_signal_file("resources/task1/inputs/Signal2.txt")
-    s3i, s3 = read_signal_file("resources/task1/inputs/Signal3.txt")
+    s1i, s1 = read_signal_file("resources/task1/inputs/signal1.txt")
+    s2i, s2 = read_signal_file("resources/task1/inputs/signal2.txt")
+    s3i, s3 = read_signal_file("resources/task1/inputs/signal3.txt")
     old_signals = signals[:]
     signals.clear()
     signals.extend([
@@ -654,16 +990,16 @@ def run_tests():
 
     indices, samples = add_signals([0, 1])
     AddSignalSamplesAreEqual("Signal1.txt", "Signal2.txt", indices, samples,
-        "resources/task1/outputs/Signal1+Signal2.txt")
+        "resources/task1/outputs/Signal1+signal2.txt")
     indices, samples = add_signals([0, 2])
     AddSignalSamplesAreEqual("Signal1.txt", "Signal3.txt", indices, samples,
-        "resources/task1/outputs/Signal1+Signal3.txt")
+        "resources/task1/outputs/signal1+signal3.txt")
     indices, samples = multiply_signal(s1i, s1, 5)
     MultiplySignalByConst(5, indices, samples,
         "resources/task1/outputs/MultiplySignalByConstant-Signal1 - by 5.txt")
     indices, samples = multiply_signal(s2i, s2, 10)
     MultiplySignalByConst(10, indices, samples,
-        "resources/task1/outputs/MultiplySignalByConstant-Signal2 - by 10.txt")
+        "resources/task1/outputs/MultiplySignalByConstant-signal2 - by 10.txt")
 
     print("\n===== TASK 2 TESTS =====")
     indices, samples = subtract_signals([0, 1])
@@ -690,23 +1026,221 @@ def run_tests():
     # Task 3 DFT, IDFT and Remove DC reference tests
     run_task3_tests()
 
+    # Task 4 (time domain) and Task 5 (convolution) reference tests
+    run_task4_tests()
+    run_task5_tests()
+
     signals.clear()
     signals.extend(old_signals)
     print("\n===== TESTS FINISHED =====")
 
-# ==================== MAIN PROGRAM ====================
+# ==================== MAIN PROGRAM (GUI) ====================
+
+# Status bar helper: shows a short message at the bottom. kind is "info", "ok" (green) or "error" (red).
+def set_status(text, kind="info"):
+    status_var.set(text)
+    status_bar.configure(foreground=T(kind))
+
+# Called when the user clicks a signal in the list
+def on_signal_select(event=None):
+    display_selected_signals()
+    set_status(str(len(signal_list.curselection())) + " signal(s) selected.")
+
+# Save the selected signal in the same 3-header-line format the framework reads
+def save_selected_signal():
+    selected = signal_list.curselection()
+    if len(selected) != 1:
+        messagebox.showwarning("Save Signal", "Select exactly one signal to save.")
+        return
+    signal = signals[selected[0]]
+    file_name = filedialog.asksaveasfilename(defaultextension=".txt",
+                                             filetypes=[("Text Files", "*.txt")])
+    if not file_name:
+        return
+    try:
+        with open(file_name, "w") as file:
+            file.write("0\n0\n" + str(len(signal["samples"])) + "\n")
+            for i in range(len(signal["samples"])):
+                file.write(str(signal["indices"][i]) + " " + str(signal["samples"][i]) + "\n")
+    except OSError as error:
+        messagebox.showerror("Save Signal", str(error))
+        set_status("Could not save the signal.", "error")
+        return
+    set_status("Saved " + signal_names[selected[0]] + " to " + file_name, "ok")
+
+# ---------- Test report window: runs a test function and shows PASS / FAIL in color ----------
+def show_test_report(title, text):
+    report = tk.Toplevel(window)
+    report.title(title)
+    report.geometry("780x560")
+    report.configure(bg=T("bg"))
+    kinds = []
+    passed = failed = 0
+    for line in text.splitlines():
+        low = line.lower().strip()
+        if "passed successfully" in low:
+            kinds.append("pass")
+            passed += 1
+        elif low.startswith("expected:"):
+            kinds.append("fail")
+        elif "failed" in low or "wrong" in low or "mismatch" in low or "could not be completed" in low:
+            kinds.append("fail")
+            failed += 1
+        elif line.startswith("====="):
+            kinds.append("head")
+        else:
+            kinds.append("plain")
+    if failed == 0 and passed > 0:
+        summary, summary_kind = "ALL TESTS PASSED  (" + str(passed) + ")", "ok"
+    elif passed == 0 and failed == 0:
+        summary, summary_kind = "No test results were produced", "error"
+    else:
+        summary, summary_kind = str(passed) + " passed, " + str(failed) + " failed", "error"
+    tk.Label(report, text=summary, bg=T("bg"), fg=T(summary_kind),
+             font=("Consolas", 16, "bold"), pady=10).pack(fill=tk.X)
+    body = tk.Frame(report, bg=T("bg"))
+    body.pack(fill=tk.BOTH, expand=True, padx=10)
+    output = tk.Text(body, bg=T("entry"), fg=T("fg"), font=("Consolas", 10), wrap="word",
+                     relief="flat", padx=10, pady=10, highlightthickness=1,
+                     highlightbackground=T("grid"))
+    bar = ttk.Scrollbar(body, orient=tk.VERTICAL, command=output.yview)
+    output.configure(yscrollcommand=bar.set)
+    bar.pack(side=tk.RIGHT, fill=tk.Y)
+    output.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+    output.tag_configure("pass", foreground=T("ok"))
+    output.tag_configure("fail", foreground=T("error"))
+    output.tag_configure("head", foreground=T("info"), font=("Consolas", 10, "bold"))
+    output.tag_configure("plain", foreground=T("muted"))
+    for line, kind in zip(text.splitlines(), kinds):
+        output.insert(tk.END, line + "\n", kind)
+    output.configure(state="disabled")
+    ttk.Button(report, text="Close", command=report.destroy).pack(pady=8)
+    set_status(summary, summary_kind)
+
+def run_with_report(title, runner):
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        try:
+            runner()
+        except Exception as error:
+            print("Test run stopped with an error:", error)
+    text = buffer.getvalue()
+    print(text, end="")
+    show_test_report(title, text)
+
+def run_all_tests_report():
+    run_with_report("All Tests", run_tests)
+
+# ---------- Theme: ttk widgets (buttons, frames, tabs, tables) ----------
+def apply_ttk_theme():
+    style = ttk.Style()
+    try:
+        style.theme_use("clam")
+    except tk.TclError:
+        pass
+    style.configure(".", background=T("bg"), foreground=T("fg"), fieldbackground=T("entry"),
+                    bordercolor=T("grid"), troughcolor=T("panel"), focuscolor=T("bg"))
+    style.configure("TFrame", background=T("bg"))
+    style.configure("TLabel", background=T("bg"), foreground=T("fg"))
+    style.configure("Status.TLabel", background=T("panel"), foreground=T("fg"))
+    style.configure("TLabelframe", background=T("bg"), bordercolor=T("grid"))
+    style.configure("TLabelframe.Label", background=T("bg"), foreground=T("muted"))
+    style.configure("TNotebook", background=T("bg"), bordercolor=T("grid"))
+    style.configure("TNotebook.Tab", background=T("panel"), foreground=T("muted"), padding=(12, 5))
+    style.map("TNotebook.Tab", background=[("selected", T("panel2"))],
+              foreground=[("selected", T("fg"))])
+    style.configure("TScrollbar", background=T("panel2"), troughcolor=T("panel"),
+                    bordercolor=T("grid"), arrowcolor=T("fg"))
+    style.configure("Treeview", background=T("entry"), fieldbackground=T("entry"),
+                    foreground=T("fg"), bordercolor=T("grid"))
+    style.configure("Treeview.Heading", background=T("panel2"), foreground=T("fg"))
+    style.map("Treeview", background=[("selected", T("select"))])
+    style.configure("TButton", background=T("panel2"), foreground=T("fg"),
+                    bordercolor=T("grid"), padding=6)
+    style.map("TButton", background=[("active", T("select"))])
+    # One button style and one group-border style per task, each in the task's accent color
+    for task in range(1, 6):
+        accent = task_color(task)
+        button_style = "Task" + str(task) + ".TButton"
+        style.configure(button_style, background=accent, foreground=T("btn_text"),
+                        bordercolor=accent, lightcolor=accent, darkcolor=accent,
+                        padding=6, font=("Segoe UI", 9, "bold"))
+        style.map(button_style, background=[("active", lighten(accent, 0.25)),
+                                            ("pressed", lighten(accent, 0.4))])
+        group_style = "Task" + str(task) + ".TLabelframe"
+        style.configure(group_style, background=T("bg"), bordercolor=accent,
+                        lightcolor=accent, darkcolor=accent)
+        style.configure(group_style + ".Label", background=T("bg"), foreground=accent,
+                        font=("Segoe UI", 10, "bold"))
+
+# ---------- Theme: classic tk widgets (window, list, menus, header) ----------
+def apply_widget_colors():
+    window.configure(bg=T("bg"))
+    signal_list.configure(bg=T("entry"), fg=T("fg"), selectbackground=T("select"),
+                          selectforeground=T("fg"), highlightbackground=T("grid"),
+                          highlightcolor=T("grid"))
+    for menu in all_menus:
+        menu.configure(bg=T("panel"), fg=T("fg"), activebackground=T("select"),
+                       activeforeground=T("fg"))
+    header_frame.configure(bg=T("bg"))
+    title_label.configure(bg=T("bg"), fg=task_color(1))
+    for task, chip in task_chips.items():
+        chip.configure(bg=task_color(task), fg=T("btn_text"))
+    for task, segment in accent_segments.items():
+        segment.configure(bg=task_color(task))
+    status_bar.configure(foreground=T("info"))
+    canvas.get_tk_widget().configure(bg=T("bg"))
+    try:
+        toolbar.configure(background=T("panel"))
+        for child in toolbar.winfo_children():
+            for option in ("background", "foreground"):
+                try:
+                    child.configure(**{option: T("panel") if option == "background" else T("fg")})
+                except tk.TclError:
+                    pass
+    except tk.TclError:
+        pass
+
+def set_theme(name):
+    global current_theme
+    current_theme = name
+    apply_ttk_theme()
+    apply_widget_colors()
+    replay_last_view()
+    set_status(name.capitalize() + " theme.")
+
+def toggle_theme():
+    set_theme("light" if current_theme == "dark" else "dark")
+
+# Helper: creates one button of a task inside a group of the side panel
+def make_button(parent, text, command, task):
+    button = ttk.Button(parent, text=text, command=command, style="Task" + str(task) + ".TButton")
+    button.pack(fill=tk.X, pady=2)
+    return button
+
+# Helper: creates the colored group box of a task
+def make_group(parent, text, task, top_space=0):
+    group = ttk.LabelFrame(parent, text=text, padding=6, style="Task" + str(task) + ".TLabelframe")
+    group.pack(fill=tk.X, pady=(top_space, 0))
+    return group
 
 window = tk.Tk()
 window.title("Signal Processing Framework")
-window.geometry("1200x750")
+window.geometry("1280x820")
+window.minsize(1000, 680)
+
+# ---------- Menu bar ----------
 menu_bar = tk.Menu(window)
+
 file_menu = tk.Menu(menu_bar, tearoff=0)
-file_menu.add_command(label="Load Signal", command=read_signal)
+file_menu.add_command(label="Load Signal", command=read_signal, accelerator="Ctrl+O")
+file_menu.add_command(label="Save Selected Signal", command=save_selected_signal, accelerator="Ctrl+S")
 file_menu.add_command(label="Clear All Signals", command=clear_signals)
 file_menu.add_separator()
 file_menu.add_command(label="Exit", command=window.destroy)
 menu_bar.add_cascade(label="File", menu=file_menu)
 
+# Tasks 1 and 2
 arithmetic_menu = tk.Menu(menu_bar, tearoff=0)
 arithmetic_menu.add_command(label="Addition", command=addition)
 arithmetic_menu.add_command(label="Multiplication", command=multiplication)
@@ -717,7 +1251,7 @@ arithmetic_menu.add_command(label="Accumulation", command=accumulation)
 arithmetic_menu.add_command(label="Quantization", command=quantization)
 menu_bar.add_cascade(label="Arithmetic Operations", menu=arithmetic_menu)
 
-# New menu for the DFT / IDFT task
+# Task 3
 frequency_menu = tk.Menu(menu_bar, tearoff=0)
 frequency_menu.add_command(label="Calculate DFT", command=run_dft)
 frequency_menu.add_command(label="Modify Component Amplitude / Phase", command=modify_frequency_component)
@@ -725,24 +1259,156 @@ frequency_menu.add_command(label="Remove DC Component", command=remove_dc_compon
 frequency_menu.add_command(label="Reconstruct Signal (IDFT)", command=reconstruct_idft)
 menu_bar.add_cascade(label="Frequency Domain", menu=frequency_menu)
 
+# Task 4
+time_menu = tk.Menu(menu_bar, tearoff=0)
+time_menu.add_command(label="Smoothing (Moving Average)", command=smoothing)
+sharpening_menu = tk.Menu(time_menu, tearoff=0)
+sharpening_menu.add_command(label="First Derivative", command=sharpening_first_derivative)
+sharpening_menu.add_command(label="Second Derivative", command=sharpening_second_derivative)
+time_menu.add_cascade(label="Sharpening", menu=sharpening_menu)
+time_menu.add_separator()
+time_menu.add_command(label="Delay by k", command=delay_signal)
+time_menu.add_command(label="Advance by k", command=advance_signal)
+time_menu.add_command(label="Fold", command=folding)
+time_menu.add_command(label="Delay Folded Signal by k", command=delay_folded_signal)
+time_menu.add_command(label="Advance Folded Signal by k", command=advance_folded_signal)
+time_menu.add_separator()
+time_menu.add_command(label="Remove DC Component", command=remove_dc_time_domain)
+menu_bar.add_cascade(label="Time Domain", menu=time_menu)
+
+# Task 5
+convolution_menu = tk.Menu(menu_bar, tearoff=0)
+convolution_menu.add_command(label="Convolve Two Signals", command=convolution)
+menu_bar.add_cascade(label="Convolution", menu=convolution_menu)
+
+# Tests: each one opens a colored PASS / FAIL report (the text is also printed in the console)
 test_menu = tk.Menu(menu_bar, tearoff=0)
-test_menu.add_command(label="Run Tests", command=run_tests)
-test_menu.add_command(label="Run Task 3 Tests", command=run_task3_tests)
+test_menu.add_command(label="Run Tests", command=run_all_tests_report)
+test_menu.add_command(label="Run Task 3 Tests", command=lambda: run_with_report("Task 3 Tests", run_task3_tests))
+test_menu.add_command(label="Run Task 4 Tests", command=lambda: run_with_report("Task 4 Tests", run_task4_tests))
+test_menu.add_command(label="Run Task 5 Tests", command=lambda: run_with_report("Task 5 Tests", run_task5_tests))
 menu_bar.add_cascade(label="Testing", menu=test_menu)
+
+# View: theme switch
+view_menu = tk.Menu(menu_bar, tearoff=0)
+view_menu.add_command(label="Switch Dark / Light Theme", command=toggle_theme, accelerator="Ctrl+T")
+menu_bar.add_cascade(label="View", menu=view_menu)
+
 window.config(menu=menu_bar)
+all_menus = [menu_bar, file_menu, arithmetic_menu, frequency_menu, time_menu,
+             sharpening_menu, convolution_menu, test_menu, view_menu]
+window.bind("<Control-o>", lambda event: read_signal())
+window.bind("<Control-s>", lambda event: save_selected_signal())
+window.bind("<Control-t>", lambda event: toggle_theme())
 
-tk.Button(window, text="Load Signal", command=read_signal, width=20).pack(pady=4)
-tk.Button(window, text="Addition", command=addition, width=20).pack(pady=4)
-tk.Button(window, text="Multiplication", command=multiplication, width=20).pack(pady=4)
-tk.Button(window, text="Clear All", command=clear_signals, width=20).pack(pady=4)
+# ---------- Header: title, task color key and theme button ----------
+header_frame = tk.Frame(window)
+header_frame.pack(side=tk.TOP, fill=tk.X, padx=10, pady=(8, 4))
+title_label = tk.Label(header_frame, text="SIGNAL PROCESSING FRAMEWORK", font=("Consolas", 15, "bold"))
+title_label.pack(side=tk.LEFT)
+ttk.Button(header_frame, text="Dark / Light", command=toggle_theme).pack(side=tk.RIGHT)
+task_chips = {}
+for task in range(5, 0, -1):
+    chip = tk.Label(header_frame, text=" " + str(task) + " " + TASK_NAMES[task] + " ",
+                    font=("Segoe UI", 8, "bold"))
+    chip.pack(side=tk.RIGHT, padx=2)
+    task_chips[task] = chip
 
-signal_list = tk.Listbox(window, height=6, width=40, selectmode=tk.EXTENDED)
-signal_list.pack(pady=8)
-signal_list.bind("<<ListboxSelect>>", lambda event: display_selected_signals())
+# Thin rainbow bar: one segment per task color
+accent_bar = tk.Frame(window, height=3)
+accent_bar.pack(side=tk.TOP, fill=tk.X)
+accent_segments = {}
+for task in range(1, 6):
+    segment = tk.Frame(accent_bar, height=3)
+    segment.pack(side=tk.LEFT, fill=tk.X, expand=True)
+    accent_segments[task] = segment
 
-figure, (ax1, ax2) = plt.subplots(2, 1)
+# ---------- Status bar (bottom) ----------
+status_var = tk.StringVar(value="Ready. Load a signal to begin.")
+status_bar = ttk.Label(window, textvariable=status_var, style="Status.TLabel", anchor="w", padding=(8, 3))
+status_bar.pack(side=tk.BOTTOM, fill=tk.X)
+
+# ---------- Side panel (left): signal list + buttons grouped by task ----------
+side_panel = ttk.Frame(window, padding=8)
+side_panel.pack(side=tk.LEFT, fill=tk.Y)
+
+list_group = ttk.LabelFrame(side_panel, text="Signals (Ctrl/Shift+click selects several)", padding=6)
+list_group.pack(fill=tk.X)
+signal_list = tk.Listbox(list_group, height=7, width=34, selectmode=tk.EXTENDED,
+                         exportselection=False, relief="flat", borderwidth=0, highlightthickness=1)
+list_scroll = ttk.Scrollbar(list_group, orient=tk.VERTICAL, command=signal_list.yview)
+signal_list.configure(yscrollcommand=list_scroll.set)
+signal_list.pack(side=tk.LEFT, fill=tk.X, expand=True)
+list_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+signal_list.bind("<<ListboxSelect>>", on_signal_select)
+
+file_group = ttk.Frame(side_panel)
+file_group.pack(fill=tk.X, pady=(6, 0))
+ttk.Button(file_group, text="Load Signal", command=read_signal).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 3))
+ttk.Button(file_group, text="Save Signal", command=save_selected_signal).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=3)
+ttk.Button(file_group, text="Clear All", command=clear_signals).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(3, 0))
+
+# One tab per group of tasks keeps the panel short
+tabs = ttk.Notebook(side_panel)
+tabs.pack(fill=tk.BOTH, expand=True, pady=(8, 0))
+
+# --- Tab 1: Tasks 1 and 2 ---
+tab_basic = ttk.Frame(tabs, padding=6)
+tabs.add(tab_basic, text="Tasks 1-2")
+group = make_group(tab_basic, "Task 1: Basic Operations", 1)
+make_button(group, "Addition", addition, 1)
+make_button(group, "Multiplication (constant)", multiplication, 1)
+group = make_group(tab_basic, "Task 2: Additional Operations", 2, 8)
+make_button(group, "Subtraction", subtraction, 2)
+make_button(group, "Squaring", squaring, 2)
+make_button(group, "Normalization", normalization, 2)
+make_button(group, "Accumulation", accumulation, 2)
+make_button(group, "Quantization", quantization, 2)
+
+# --- Tab 2: Task 3 ---
+tab_frequency = ttk.Frame(tabs, padding=6)
+tabs.add(tab_frequency, text="Task 3")
+group = make_group(tab_frequency, "Task 3: Frequency Domain", 3)
+make_button(group, "Calculate DFT", run_dft, 3)
+make_button(group, "Modify Amplitude / Phase", modify_frequency_component, 3)
+make_button(group, "Remove DC (Frequency)", remove_dc_component, 3)
+make_button(group, "Reconstruct Signal (IDFT)", reconstruct_idft, 3)
+
+# --- Tab 3: Tasks 4 and 5 ---
+tab_time = ttk.Frame(tabs, padding=6)
+tabs.add(tab_time, text="Tasks 4-5")
+group = make_group(tab_time, "Task 4: Time Domain", 4)
+make_button(group, "Smoothing (Moving Average)", smoothing, 4)
+make_button(group, "First Derivative", sharpening_first_derivative, 4)
+make_button(group, "Second Derivative", sharpening_second_derivative, 4)
+make_button(group, "Delay by k", delay_signal, 4)
+make_button(group, "Advance by k", advance_signal, 4)
+make_button(group, "Fold", folding, 4)
+make_button(group, "Delay Folded by k", delay_folded_signal, 4)
+make_button(group, "Advance Folded by k", advance_folded_signal, 4)
+make_button(group, "Remove DC (Time Domain)", remove_dc_time_domain, 4)
+group = make_group(tab_time, "Task 5: Convolution", 5, 8)
+make_button(group, "Convolve Two Signals", convolution, 5)
+
+# Tests button below the tabs
+ttk.Button(side_panel, text="Run All Tests", command=run_all_tests_report).pack(fill=tk.X, pady=(8, 0))
+
+# ---------- Plot area (right) with the matplotlib zoom/pan toolbar ----------
+plot_panel = ttk.Frame(window)
+plot_panel.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
+figure, (ax1, ax2) = plt.subplots(2, 1, figsize=(8, 6))
+ax1.set_title("Continuous Representation")
+ax2.set_title("Discrete Representation")
 figure.tight_layout(h_pad=3)
-canvas = FigureCanvasTkAgg(figure, master=window)
+canvas = FigureCanvasTkAgg(figure, master=plot_panel)
+toolbar = NavigationToolbar2Tk(canvas, plot_panel)
+toolbar.update()
 canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+
+# Apply the starting theme (dark) to every widget and to the empty plots
+apply_ttk_theme()
+apply_widget_colors()
+style_plot()
+canvas.draw()
 
 window.mainloop()

@@ -107,3 +107,24 @@ Run the application and choose **Testing → Run Tests**. A passing message for 
 - Run the program from the project root so paths to `resources/` resolve correctly.
 - Keep all input files, expected outputs, and testing scripts in their original locations.
 - The continuous-style plots connect sample points for visualization; the discrete plots show individual samples.
+
+## Task 4 - Time Domain (menu: Time Domain)
+
+- Smoothing: moving average with a user-chosen number of points.
+- Sharpening: first derivative `y(n) = x(n) - x(n-1)` and second derivative `y(n) = x(n+1) - 2x(n) + x(n-1)`.
+- Delay or advance a signal by `k` steps.
+- Fold a signal, and delay or advance a folded signal.
+- Remove the DC component in the time domain (subtract the mean).
+
+## Task 5 - Convolution (menu: Convolution)
+
+- Select exactly two signals and choose **Convolve Two Signals**.
+
+Every result is added to the signal list, so it can be used as the input of the next operation.
+Use **File > Save Selected Signal** to save any signal in the framework's text format.
+
+## Testing
+
+**Testing > Run Tests** runs the reference comparisons for Tasks 1 to 5.
+Tasks 3, 4 and 5 can also be run separately from the Testing menu.
+Reference files for Tasks 4 and 5 are in `resources/task4` and `resources/task5`.

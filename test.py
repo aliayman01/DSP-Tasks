@@ -27,9 +27,9 @@ def AddSignalSamplesAreEqual(userFirstSignal, userSecondSignal, Your_indices, Yo
     file_name = output_file_path
     if not file_name:
         if userFirstSignal == 'Signal1.txt' and userSecondSignal == 'Signal2.txt':
-            file_name = "resources/task1/outputs/Signal1+Signal2.txt"
+            file_name = "resources/task1/outputs/Signal1+signal2.txt"
         elif userFirstSignal == 'Signal1.txt' and userSecondSignal == 'Signal3.txt':
-            file_name = "resources/task1/outputs/Signal1+Signal3.txt"
+            file_name = "resources/task1/outputs/signal1+signal3.txt"
 
     expected_indices, expected_samples = ReadSignalFile(file_name)
 
@@ -63,7 +63,7 @@ def MultiplySignalByConst(User_Const, Your_indices, Your_samples, output_file_pa
         if User_Const == 5:
             file_name = "resources/task1/outputs/MultiplySignalByConstant-Signal1 - by 5.txt"
         elif User_Const == 10:
-            file_name = "resources/task1/outputs/MultiplySignalByConstant-Signal2 - by 10.txt"
+            file_name = "resources/task1/outputs/MultiplySignalByConstant-signal2 - by 10.txt"
 
     expected_indices, expected_samples = ReadSignalFile(file_name)
 
