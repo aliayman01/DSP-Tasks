@@ -120,11 +120,27 @@ Run the application and choose **Testing → Run Tests**. A passing message for 
 
 - Select exactly two signals and choose **Convolve Two Signals**.
 
+## Task 6 - Correlation (menu: Correlation)
+
+- **Cross-Correlation**: select two signals with the same length to get their normalized cross-correlation `p12(j)`, for lags `j = 0 ... N-1`.
+- **Auto-Correlation**: select one signal to get its normalized autocorrelation. The value at lag 0 is always 1.
+- **Periodic Cross-Correlation (different lengths)**: select two periodic signals. The shorter one is padded with zeros to the longer length before correlating.
+- **Time Delay Analysis**: select two periodic signals and enter the sampling period `Ts`. The lag `j` with the largest `|p12(j)|` is the delay in samples, and the delay in seconds is `j x Ts`. A positive `j` means the second signal lags the first.
+
+The normalized correlation is
+
+```text
+p12(j) = sum x1(n) * x2(n + j)  /  sqrt( sum x1(n)^2 * sum x2(n)^2 )
+```
+
+where `n + j` wraps around (circular / periodic correlation), so every value is between -1 and 1.
+
 Every result is added to the signal list, so it can be used as the input of the next operation.
 Use **File > Save Selected Signal** to save any signal in the framework's text format.
 
 ## Testing
 
-**Testing > Run Tests** runs the reference comparisons for Tasks 1 to 5.
-Tasks 3, 4 and 5 can also be run separately from the Testing menu.
+**Testing > Run Tests** runs the reference comparisons for Tasks 1 to 6.
+Tasks 3, 4, 5 and 6 can also be run separately from the Testing menu.
+Task 6 is checked against hand-worked values and an independent FFT-based calculation.
 Reference files for Tasks 4 and 5 are in `resources/task4` and `resources/task5`.

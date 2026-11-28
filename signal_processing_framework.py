@@ -18,26 +18,20 @@ frequency_window = None
 frequency_figure = None
 
 # ==================== THEME AND COLORS ====================
-# Two themes (dark "oscilloscope" and light). Every task has its own accent color,
+# Light theme. Every task has its own accent color,
 # used for its buttons, its group border and the plot line of the results it produces.
 THEMES = {
-    "dark": {
-        "bg": "#070d1a", "panel": "#0e1730", "panel2": "#15213f", "fg": "#d6e4ff", "muted": "#7c8fb3",
-        "plot_bg": "#03070f", "grid": "#1d2c4d", "entry": "#0a1226", "select": "#22345f",
-        "ok": "#39ff88", "error": "#ff5c7a", "info": "#7dd3fc", "btn_text": "#04101f", "glow": True,
-        "tasks": {1: "#38bdf8", 2: "#2dd4bf", 3: "#fb923c", 4: "#a78bfa", 5: "#f472b6"},
-        "palette": ["#39ff88", "#38bdf8", "#fbbf24", "#f472b6", "#a78bfa", "#fb923c", "#2dd4bf", "#f87171"],
-    },
     "light": {
         "bg": "#eef3fb", "panel": "#ffffff", "panel2": "#e1e9f7", "fg": "#14213d", "muted": "#5b6b8c",
         "plot_bg": "#ffffff", "grid": "#d5deee", "entry": "#ffffff", "select": "#c7d8f5",
-        "ok": "#0f9d58", "error": "#d93251", "info": "#0369a1", "btn_text": "#ffffff", "glow": False,
-        "tasks": {1: "#0369a1", 2: "#0f766e", 3: "#c2410c", 4: "#6d28d9", 5: "#be185d"},
+        "ok": "#0f9d58", "error": "#d93251", "info": "#0369a1", "btn_text": "#ffffff",
+        "tasks": {1: "#0369a1", 2: "#0f766e", 3: "#c2410c", 4: "#6d28d9", 5: "#be185d", 6: "#a16207"},
         "palette": ["#0f9d58", "#0369a1", "#b45309", "#be185d", "#6d28d9", "#c2410c", "#0f766e", "#b91c1c"],
     },
 }
-current_theme = "dark"
-TASK_NAMES = {1: "Basic", 2: "Additional", 3: "Frequency", 4: "Time Domain", 5: "Convolution"}
+current_theme = "light"
+TASK_NAMES = {1: "Basic", 2: "Additional", 3: "Frequency", 4: "Time Domain", 5: "Convolution",
+              6: "Correlation"}
 
 # Remembers what the plot area is showing, so a theme change can redraw it
 last_view = {"kind": "list"}
@@ -90,11 +84,8 @@ def style_plot():
     except ValueError:
         pass
 
-# Continuous-style plot. In the dark theme a wide faint copy of the line is drawn underneath
-# to give the glowing look of an oscilloscope trace.
+# Continuous-style plot
 def draw_trace(ax, indices, samples, color, label=None):
-    if T("glow"):
-        ax.plot(indices, samples, color=color, linewidth=7, alpha=0.12)
     ax.plot(indices, samples, marker="o", markersize=4, linewidth=1.6, color=color, label=label)
 
 # Discrete (stem) plot
@@ -184,13 +175,6 @@ def display_selected_signals():
         ax2.legend()
     style_plot()
     canvas.draw()
-
-# Redraw whatever was on screen (used after the theme changes)
-def replay_last_view():
-    if last_view["kind"] == "result":
-        show_result(last_view["indices"], last_view["samples"], last_view["title"], last_view["task"])
-    else:
-        display_selected_signals()
 
 def clear_signals():
     global last_view
@@ -924,7 +908,134 @@ def convolution():
     add_result_to_list(indices, samples, "Convolution Result", 5)
     return indices, samples
 
-# ==================== TASK 4 AND 5 TESTS ====================
+# ==================== TASK 6: CORRELATION ====================
+
+# Normalized (circular) cross-correlation of two signals with the same number of samples N:
+#   r12(j) = (1/N) * sum over n of x1(n) * x2(n + j)          (x2 is treated as periodic: n + j wraps around)
+#   p12(j) = r12(j) / ( (1/N) * sqrt( sum x1(n)^2 * sum x2(n)^2 ) )
+# The 1/N factors cancel, so they are left out below. Lags j go from 0 to N - 1.
+# Every result is between -1 and 1; autocorrelation at lag 0 is always 1.
+def normalized_correlation(samples1, samples2):
+    count = len(samples1)
+    if count == 0 or count != len(samples2):
+        raise ValueError("Both signals must have the same number of samples.")
+    energy1 = sum(sample * sample for sample in samples1)
+    energy2 = sum(sample * sample for sample in samples2)
+    denominator = math.sqrt(energy1 * energy2)
+    if denominator == 0:
+        raise ValueError("A signal with all samples equal to 0 cannot be normalized.")
+    result_samples = []
+    for lag in range(count):
+        total = 0
+        for n in range(count):
+            total += samples1[n] * samples2[(n + lag) % count]
+        result_samples.append(total / denominator)
+    return list(range(count)), result_samples
+
+# Periodic signals of different lengths: append zeros to the shorter one
+# so both have the length of the longer one, then correlate as above.
+def pad_to_same_length(samples1, samples2):
+    count = max(len(samples1), len(samples2))
+    return (samples1 + [0] * (count - len(samples1)),
+            samples2 + [0] * (count - len(samples2)))
+
+def periodic_normalized_correlation(samples1, samples2):
+    padded1, padded2 = pad_to_same_length(samples1, samples2)
+    return normalized_correlation(padded1, padded2)
+
+# Time delay analysis: the lag j where |p12(j)| is largest is the delay in samples,
+# and the delay in seconds is j * Ts (Ts = sampling period).
+# A positive j means signal 2 is delayed (lags) signal 1 by j samples.
+def find_time_delay(samples1, samples2, sampling_period):
+    lags, correlation = periodic_normalized_correlation(samples1, samples2)
+    best = 0
+    for j in range(1, len(correlation)):
+        if abs(correlation[j]) > abs(correlation[best]):
+            best = j
+    return lags[best], lags[best] * sampling_period, lags, correlation
+
+# Helper: returns the two selected signals, or None (with a warning) if the selection is wrong
+def get_two_selected_signals(title):
+    selected = signal_list.curselection()
+    if len(selected) != 2:
+        messagebox.showwarning(title, "Select exactly two signals.")
+        return None
+    return signals[selected[0]], signals[selected[1]], selected
+
+def cross_correlation():
+    chosen = get_two_selected_signals("Cross-Correlation")
+    if chosen is None:
+        return
+    first, second, selected = chosen
+    if len(first["samples"]) != len(second["samples"]):
+        messagebox.showwarning("Cross-Correlation",
+                               "The two signals have different lengths.\n"
+                               "Use 'Periodic Cross-Correlation (different lengths)' instead.")
+        return
+    try:
+        indices, samples = normalized_correlation(first["samples"], second["samples"])
+    except ValueError as error:
+        messagebox.showerror("Cross-Correlation", str(error))
+        return
+    name = "Cross-Corr(" + signal_names[selected[0]] + ", " + signal_names[selected[1]] + ")"
+    add_result_to_list(indices, samples, name, 6)
+    return indices, samples
+
+def auto_correlation():
+    signal = get_one_selected_signal("Auto-Correlation")
+    if signal is None:
+        return
+    try:
+        indices, samples = normalized_correlation(signal["samples"], signal["samples"])
+    except ValueError as error:
+        messagebox.showerror("Auto-Correlation", str(error))
+        return
+    name = "Auto-Corr(" + signal_names[signal_list.curselection()[0]] + ")"
+    add_result_to_list(indices, samples, name, 6)
+    return indices, samples
+
+def periodic_cross_correlation():
+    chosen = get_two_selected_signals("Periodic Cross-Correlation")
+    if chosen is None:
+        return
+    first, second, selected = chosen
+    try:
+        indices, samples = periodic_normalized_correlation(first["samples"], second["samples"])
+    except ValueError as error:
+        messagebox.showerror("Periodic Cross-Correlation", str(error))
+        return
+    name = "Periodic Corr(" + signal_names[selected[0]] + ", " + signal_names[selected[1]] + ")"
+    add_result_to_list(indices, samples, name, 6)
+    return indices, samples
+
+def time_delay_analysis():
+    chosen = get_two_selected_signals("Time Delay Analysis")
+    if chosen is None:
+        return
+    first, second, selected = chosen
+    sampling_period = simpledialog.askfloat("Time Delay Analysis",
+                                            "Sampling period Ts in seconds (for example 0.01):",
+                                            minvalue=0)
+    if sampling_period is None:
+        return
+    if sampling_period <= 0:
+        messagebox.showwarning("Time Delay Analysis", "The sampling period must be greater than 0.")
+        return
+    try:
+        lag, delay, indices, samples = find_time_delay(first["samples"], second["samples"],
+                                                       sampling_period)
+    except ValueError as error:
+        messagebox.showerror("Time Delay Analysis", str(error))
+        return
+    add_result_to_list(indices, samples, "Correlation for Time Delay", 6)
+    message = ("Largest |correlation| = " + str(round(samples[lag], 4)) + " at lag j = " + str(lag) +
+               "\nDelay = j x Ts = " + str(lag) + " x " + str(sampling_period) + " = " +
+               str(round(delay, 6)) + " s")
+    set_status("Time delay = " + str(round(delay, 6)) + " s (lag " + str(lag) + ")", "ok")
+    messagebox.showinfo("Time Delay Analysis", message)
+    return lag, delay
+
+# ==================== TASK 4, 5 AND 6 TESTS ====================
 def run_task4_tests():
     print("\n===== TASK 4 TESTS: TIME DOMAIN =====")
     try:
@@ -972,6 +1083,38 @@ def run_task5_tests():
     except (OSError, ValueError, IndexError) as error:
         print("Task 5 tests could not be completed:", error)
     print("===== TASK 5 TESTS FINISHED =====")
+
+def run_task6_tests():
+    print("\n===== TASK 6 TESTS: CORRELATION =====")
+    try:
+        import numpy as np
+        x1 = [2.0, 1.0, 0.0, 0.0, 3.0]
+        x2 = [3.0, 2.0, 1.0, 1.0, 5.0]
+
+        # Autocorrelation: lag 0 must be exactly 1
+        lags, auto = normalized_correlation(x1, x1)
+        compare_test_values("Auto-Correlation (lag 0 = 1)", [auto[0]], [1.0])
+
+        # Cross-correlation compared with an independent FFT-based calculation
+        lags, cross = normalized_correlation(x1, x2)
+        fft_result = np.real(np.fft.ifft(np.conj(np.fft.fft(x1)) * np.fft.fft(x2)))
+        fft_result = fft_result / math.sqrt(sum(v * v for v in x1) * sum(v * v for v in x2))
+        compare_test_values("Cross-Correlation (vs FFT method)", cross, list(fft_result))
+
+        # Periodic signals of different lengths: [1, 2, 3, 4] with [1, 1] (padded to [1, 1, 0, 0])
+        # Worked by hand: [3, 5, 7, 5] / sqrt(30 * 2)
+        lags, periodic = periodic_normalized_correlation([1.0, 2.0, 3.0, 4.0], [1.0, 1.0])
+        expected = [value / math.sqrt(60) for value in (3, 5, 7, 5)]
+        compare_test_values("Periodic Correlation (different lengths)", periodic, expected)
+
+        # Time delay: signal 2 is signal 1 delayed by 4 samples, Ts = 0.01 s -> delay 0.04 s
+        base = [math.sin(2 * math.pi * n / 20) + 0.5 * math.cos(2 * math.pi * 3 * n / 20) for n in range(20)]
+        delayed = [base[(n - 4) % 20] for n in range(20)]
+        lag, delay, lags, values = find_time_delay(base, delayed, 0.01)
+        compare_test_values("Time Delay Analysis (expected 0.04 s)", [lag, delay], [4, 0.04])
+    except (OSError, ValueError, IndexError, ImportError) as error:
+        print("Task 6 tests could not be completed:", error)
+    print("===== TASK 6 TESTS FINISHED =====")
 
 # ==================== TESTING ====================
 
@@ -1029,6 +1172,9 @@ def run_tests():
     # Task 4 (time domain) and Task 5 (convolution) reference tests
     run_task4_tests()
     run_task5_tests()
+
+    # Task 6 (correlation) tests
+    run_task6_tests()
 
     signals.clear()
     signals.extend(old_signals)
@@ -1159,7 +1305,7 @@ def apply_ttk_theme():
                     bordercolor=T("grid"), padding=6)
     style.map("TButton", background=[("active", T("select"))])
     # One button style and one group-border style per task, each in the task's accent color
-    for task in range(1, 6):
+    for task in range(1, 7):
         accent = task_color(task)
         button_style = "Task" + str(task) + ".TButton"
         style.configure(button_style, background=accent, foreground=T("btn_text"),
@@ -1200,17 +1346,6 @@ def apply_widget_colors():
                     pass
     except tk.TclError:
         pass
-
-def set_theme(name):
-    global current_theme
-    current_theme = name
-    apply_ttk_theme()
-    apply_widget_colors()
-    replay_last_view()
-    set_status(name.capitalize() + " theme.")
-
-def toggle_theme():
-    set_theme("light" if current_theme == "dark" else "dark")
 
 # Helper: creates one button of a task inside a group of the side panel
 def make_button(parent, text, command, task):
@@ -1281,34 +1416,38 @@ convolution_menu = tk.Menu(menu_bar, tearoff=0)
 convolution_menu.add_command(label="Convolve Two Signals", command=convolution)
 menu_bar.add_cascade(label="Convolution", menu=convolution_menu)
 
+# Task 6
+correlation_menu = tk.Menu(menu_bar, tearoff=0)
+correlation_menu.add_command(label="Cross-Correlation (two signals)", command=cross_correlation)
+correlation_menu.add_command(label="Auto-Correlation (one signal)", command=auto_correlation)
+correlation_menu.add_command(label="Periodic Cross-Correlation (different lengths)",
+                             command=periodic_cross_correlation)
+correlation_menu.add_separator()
+correlation_menu.add_command(label="Time Delay Analysis", command=time_delay_analysis)
+menu_bar.add_cascade(label="Correlation", menu=correlation_menu)
+
 # Tests: each one opens a colored PASS / FAIL report (the text is also printed in the console)
 test_menu = tk.Menu(menu_bar, tearoff=0)
 test_menu.add_command(label="Run Tests", command=run_all_tests_report)
 test_menu.add_command(label="Run Task 3 Tests", command=lambda: run_with_report("Task 3 Tests", run_task3_tests))
 test_menu.add_command(label="Run Task 4 Tests", command=lambda: run_with_report("Task 4 Tests", run_task4_tests))
 test_menu.add_command(label="Run Task 5 Tests", command=lambda: run_with_report("Task 5 Tests", run_task5_tests))
+test_menu.add_command(label="Run Task 6 Tests", command=lambda: run_with_report("Task 6 Tests", run_task6_tests))
 menu_bar.add_cascade(label="Testing", menu=test_menu)
-
-# View: theme switch
-view_menu = tk.Menu(menu_bar, tearoff=0)
-view_menu.add_command(label="Switch Dark / Light Theme", command=toggle_theme, accelerator="Ctrl+T")
-menu_bar.add_cascade(label="View", menu=view_menu)
 
 window.config(menu=menu_bar)
 all_menus = [menu_bar, file_menu, arithmetic_menu, frequency_menu, time_menu,
-             sharpening_menu, convolution_menu, test_menu, view_menu]
+             sharpening_menu, convolution_menu, correlation_menu, test_menu]
 window.bind("<Control-o>", lambda event: read_signal())
 window.bind("<Control-s>", lambda event: save_selected_signal())
-window.bind("<Control-t>", lambda event: toggle_theme())
 
-# ---------- Header: title, task color key and theme button ----------
+# ---------- Header: title and task color key ----------
 header_frame = tk.Frame(window)
 header_frame.pack(side=tk.TOP, fill=tk.X, padx=10, pady=(8, 4))
 title_label = tk.Label(header_frame, text="SIGNAL PROCESSING FRAMEWORK", font=("Consolas", 15, "bold"))
 title_label.pack(side=tk.LEFT)
-ttk.Button(header_frame, text="Dark / Light", command=toggle_theme).pack(side=tk.RIGHT)
 task_chips = {}
-for task in range(5, 0, -1):
+for task in range(6, 0, -1):
     chip = tk.Label(header_frame, text=" " + str(task) + " " + TASK_NAMES[task] + " ",
                     font=("Segoe UI", 8, "bold"))
     chip.pack(side=tk.RIGHT, padx=2)
@@ -1318,7 +1457,7 @@ for task in range(5, 0, -1):
 accent_bar = tk.Frame(window, height=3)
 accent_bar.pack(side=tk.TOP, fill=tk.X)
 accent_segments = {}
-for task in range(1, 6):
+for task in range(1, 7):
     segment = tk.Frame(accent_bar, height=3)
     segment.pack(side=tk.LEFT, fill=tk.X, expand=True)
     accent_segments[task] = segment
@@ -1390,6 +1529,15 @@ make_button(group, "Remove DC (Time Domain)", remove_dc_time_domain, 4)
 group = make_group(tab_time, "Task 5: Convolution", 5, 8)
 make_button(group, "Convolve Two Signals", convolution, 5)
 
+# --- Tab 4: Task 6 ---
+tab_correlation = ttk.Frame(tabs, padding=6)
+tabs.add(tab_correlation, text="Task 6")
+group = make_group(tab_correlation, "Task 6: Correlation", 6)
+make_button(group, "Cross-Correlation", cross_correlation, 6)
+make_button(group, "Auto-Correlation", auto_correlation, 6)
+make_button(group, "Periodic Correlation (diff. lengths)", periodic_cross_correlation, 6)
+make_button(group, "Time Delay Analysis", time_delay_analysis, 6)
+
 # Tests button below the tabs
 ttk.Button(side_panel, text="Run All Tests", command=run_all_tests_report).pack(fill=tk.X, pady=(8, 0))
 
@@ -1405,7 +1553,7 @@ toolbar = NavigationToolbar2Tk(canvas, plot_panel)
 toolbar.update()
 canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
 
-# Apply the starting theme (dark) to every widget and to the empty plots
+# Apply the light theme to every widget and to the empty plots
 apply_ttk_theme()
 apply_widget_colors()
 style_plot()
