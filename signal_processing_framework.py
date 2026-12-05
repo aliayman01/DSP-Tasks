@@ -25,13 +25,13 @@ THEMES = {
         "bg": "#eef3fb", "panel": "#ffffff", "panel2": "#e1e9f7", "fg": "#14213d", "muted": "#5b6b8c",
         "plot_bg": "#ffffff", "grid": "#d5deee", "entry": "#ffffff", "select": "#c7d8f5",
         "ok": "#0f9d58", "error": "#d93251", "info": "#0369a1", "btn_text": "#ffffff",
-        "tasks": {1: "#0369a1", 2: "#0f766e", 3: "#c2410c", 4: "#6d28d9", 5: "#be185d", 6: "#a16207"},
+        "tasks": {1: "#0369a1", 2: "#0f766e", 3: "#c2410c", 4: "#6d28d9", 5: "#be185d", 6: "#a16207", 7: "#15803d"},
         "palette": ["#0f9d58", "#0369a1", "#b45309", "#be185d", "#6d28d9", "#c2410c", "#0f766e", "#b91c1c"],
     },
 }
 current_theme = "light"
 TASK_NAMES = {1: "Basic", 2: "Additional", 3: "Frequency", 4: "Time Domain", 5: "Convolution",
-              6: "Correlation"}
+              6: "Correlation", 7: "Filtering"}
 
 # Remembers what the plot area is showing, so a theme change can redraw it
 last_view = {"kind": "list"}
@@ -1035,7 +1035,226 @@ def time_delay_analysis():
     messagebox.showinfo("Time Delay Analysis", message)
     return lag, delay
 
-# ==================== TASK 4, 5 AND 6 TESTS ====================
+# ==================== TASK 7: FIR FILTERING (WINDOW METHOD) ====================
+#
+# Steps:
+#   1) choose the window from the stop band attenuation (delta s)
+#   2) compute N from the window and the normalized transition band, and make it odd (type I)
+#   3) move the cut-off frequencies by half the transition band, then divide them by fs
+#   4) h(n) = hd(n) * w(n) for n = 0 .. (N-1)/2, and h(-n) = h(n) (the coefficients are symmetric)
+#   5) convolve the input signal with h(n)
+
+FILTER_TYPES = ["Low pass", "High pass", "Band pass", "Band stop"]
+
+# Each window: (largest stop band attenuation in dB it can give, factor used in N = factor / delta_f)
+WINDOWS = [
+    ("Rectangular", 21, 0.9),
+    ("Hanning", 44, 3.1),
+    ("Hamming", 53, 3.3),
+    ("Blackman", 74, 5.5),
+]
+
+# Pick the first (weakest) window that still reaches the required attenuation
+def choose_window(stop_attenuation):
+    for name, max_attenuation, factor in WINDOWS:
+        if stop_attenuation <= max_attenuation:
+            return name, factor
+    raise ValueError("The largest stop band attenuation the window method supports is 74 dB (Blackman).")
+
+# N = factor / (transition band / fs), rounded up, and made odd
+def filter_length(factor, transition_band, sampling_frequency):
+    delta_f = transition_band / sampling_frequency
+    N = math.ceil(round(factor / delta_f, 9))     # round first so 110.0000000001 does not become 111
+    if N % 2 == 0:
+        N += 1
+    return N
+
+# Value of the window at index n (n goes from -(N-1)/2 to (N-1)/2)
+def window_value(name, n, N):
+    if name == "Rectangular":
+        return 1.0
+    if name == "Hanning":
+        return 0.5 + 0.5 * math.cos(2 * math.pi * n / N)
+    if name == "Hamming":
+        return 0.54 + 0.46 * math.cos(2 * math.pi * n / N)
+    # Blackman
+    return (0.42 + 0.5 * math.cos(2 * math.pi * n / (N - 1))
+            + 0.08 * math.cos(4 * math.pi * n / (N - 1)))
+
+# Move the edges by half the transition band (away from the band we keep), then normalize by fs
+def adjust_frequencies(filter_type, sampling_frequency, transition_band, f1, f2=None):
+    half = transition_band / 2
+    if filter_type == "Low pass":
+        return (f1 + half) / sampling_frequency, None
+    if filter_type == "High pass":
+        return (f1 - half) / sampling_frequency, None
+    if filter_type == "Band pass":
+        return (f1 - half) / sampling_frequency, (f2 + half) / sampling_frequency
+    # Band stop
+    return (f1 + half) / sampling_frequency, (f2 - half) / sampling_frequency
+
+# Ideal low pass at normalized cut-off fc: 2fc * sin(n*wc) / (n*wc), and 2fc at n = 0
+def ideal_low_pass(n, fc):
+    if n == 0:
+        return 2 * fc
+    wc = 2 * math.pi * fc
+    return 2 * fc * math.sin(n * wc) / (n * wc)
+
+# Ideal (infinite) impulse response hd(n), using normalized frequencies
+#   high pass = all pass - low pass   (all pass is 1 at n = 0 and 0 everywhere else)
+#   band pass = low pass(f2) - low pass(f1)
+#   band stop = all pass - band pass
+def ideal_impulse_response(filter_type, n, f1, f2=None):
+    all_pass = 1.0 if n == 0 else 0.0
+    if filter_type == "Low pass":
+        return ideal_low_pass(n, f1)
+    if filter_type == "High pass":
+        return all_pass - ideal_low_pass(n, f1)
+    if filter_type == "Band pass":
+        return ideal_low_pass(n, f2) - ideal_low_pass(n, f1)
+    # Band stop
+    return all_pass - (ideal_low_pass(n, f2) - ideal_low_pass(n, f1))
+
+# Checks the specifications and returns a short error message, or None if they are fine
+def check_filter_specs(filter_type, sampling_frequency, stop_attenuation, transition_band, f1, f2=None):
+    if filter_type not in FILTER_TYPES:
+        return "Unknown filter type."
+    if sampling_frequency <= 0 or transition_band <= 0 or stop_attenuation <= 0:
+        return "Sampling frequency, attenuation and transition band must be greater than 0."
+    if stop_attenuation > 74:
+        return "The largest stop band attenuation the window method supports is 74 dB (Blackman)."
+    nyquist = sampling_frequency / 2
+    if filter_type in ("Band pass", "Band stop"):
+        if f2 is None or not (0 < f1 < f2 < nyquist):
+            return "Use 0 < f1 < f2 < fs/2."
+    elif not (0 < f1 < nyquist):
+        return "The cut-off frequency must be between 0 and fs/2."
+    adjusted1, adjusted2 = adjust_frequencies(filter_type, sampling_frequency, transition_band, f1, f2)
+    edges = [adjusted1] if adjusted2 is None else [adjusted1, adjusted2]
+    if any(edge <= 0 or edge >= 0.5 for edge in edges) or (adjusted2 is not None and adjusted1 >= adjusted2):
+        return "The transition band is too wide for these cut-off frequencies."
+    return None
+
+# Full design: returns the indices -(N-1)/2 .. (N-1)/2, the coefficients h(n), the window name and N
+def design_fir_filter(filter_type, sampling_frequency, stop_attenuation, transition_band, f1, f2=None):
+    error = check_filter_specs(filter_type, sampling_frequency, stop_attenuation, transition_band, f1, f2)
+    if error:
+        raise ValueError(error)
+    window_name, factor = choose_window(stop_attenuation)
+    N = filter_length(factor, transition_band, sampling_frequency)
+    fc1, fc2 = adjust_frequencies(filter_type, sampling_frequency, transition_band, f1, f2)
+    half = (N - 1) // 2
+    # Only n = 0 .. half are computed; the negative side is the mirror image
+    right_side = [ideal_impulse_response(filter_type, n, fc1, fc2) * window_value(window_name, n, N)
+                  for n in range(half + 1)]
+    coefficients = right_side[:0:-1] + right_side     # h(-half) .. h(-1), then h(0) .. h(half)
+    indices = list(range(-half, half + 1))
+    return indices, coefficients, window_name, N
+
+# Filtering = convolving the input signal with the coefficients (Task 5)
+def apply_fir_filter(indices, samples, filter_indices, coefficients):
+    return convolve_signals(indices, samples, filter_indices, coefficients)
+
+# Save the coefficients in the same 3-header-line format the framework reads
+def save_coefficients(file_name, indices, coefficients):
+    with open(file_name, "w") as file:
+        file.write("0\n0\n" + str(len(coefficients)) + "\n")
+        for index, value in zip(indices, coefficients):
+            file.write(str(index) + " " + str(value) + "\n")
+
+# Dialog that asks for the filter type and its specifications. Returns a dict, or None if cancelled.
+def ask_filter_specs():
+    dialog = tk.Toplevel(window)
+    dialog.title("FIR Filter Specifications")
+    dialog.configure(bg=T("bg"))
+    dialog.resizable(False, False)
+    dialog.transient(window)
+    frame = ttk.Frame(dialog, padding=12)
+    frame.pack(fill=tk.BOTH, expand=True)
+
+    type_var = tk.StringVar(value=FILTER_TYPES[0])
+    fields = {}
+    labels = {}
+    ttk.Label(frame, text="Filter type").grid(row=0, column=0, sticky="w", pady=3)
+    ttk.Combobox(frame, textvariable=type_var, values=FILTER_TYPES, state="readonly",
+                 width=18).grid(row=0, column=1, pady=3)
+    rows = [("fs", "Sampling frequency fs (Hz)"), ("f1", "Cut-off frequency fc (Hz)"),
+            ("f2", "f2 (Hz)"), ("attenuation", "Stop band attenuation δs (dB)"),
+            ("transition", "Transition band (Hz)")]
+    for row, (key, text) in enumerate(rows, start=1):
+        labels[key] = ttk.Label(frame, text=text)
+        labels[key].grid(row=row, column=0, sticky="w", pady=3)
+        fields[key] = ttk.Entry(frame, width=20)
+        fields[key].grid(row=row, column=1, pady=3)
+
+    # Band filters need f1 and f2; low and high pass need one cut-off frequency
+    def on_type_change(event=None):
+        if type_var.get() in ("Band pass", "Band stop"):
+            labels["f1"].configure(text="f1 (Hz)")
+            fields["f2"].configure(state="normal")
+        else:
+            labels["f1"].configure(text="Cut-off frequency fc (Hz)")
+            fields["f2"].delete(0, tk.END)
+            fields["f2"].configure(state="disabled")
+    type_var.trace_add("write", lambda *args: on_type_change())
+    on_type_change()
+
+    result = {}
+    def on_ok():
+        try:
+            values = {key: float(fields[key].get()) for key in ("fs", "f1", "attenuation", "transition")}
+            values["f2"] = float(fields["f2"].get()) if type_var.get() in ("Band pass", "Band stop") else None
+        except ValueError:
+            messagebox.showwarning("FIR Filter", "Enter a number in every field.", parent=dialog)
+            return
+        error = check_filter_specs(type_var.get(), values["fs"], values["attenuation"],
+                                   values["transition"], values["f1"], values["f2"])
+        if error:
+            messagebox.showwarning("FIR Filter", error, parent=dialog)
+            return
+        values["type"] = type_var.get()
+        result.update(values)
+        dialog.destroy()
+
+    buttons = ttk.Frame(frame)
+    buttons.grid(row=len(rows) + 1, column=0, columnspan=2, pady=(10, 0))
+    ttk.Button(buttons, text="Design and Filter", command=on_ok).pack(side=tk.LEFT, padx=4)
+    ttk.Button(buttons, text="Cancel", command=dialog.destroy).pack(side=tk.LEFT, padx=4)
+    fields["fs"].focus_set()
+    dialog.grab_set()
+    window.wait_window(dialog)
+    return result or None
+
+def fir_filtering():
+    signal = get_one_selected_signal("FIR Filtering")
+    if signal is None:
+        return
+    specs = ask_filter_specs()
+    if specs is None:
+        return
+    try:
+        filter_indices, coefficients, window_name, N = design_fir_filter(
+            specs["type"], specs["fs"], specs["attenuation"], specs["transition"], specs["f1"], specs["f2"])
+    except ValueError as error:
+        messagebox.showerror("FIR Filtering", str(error))
+        return
+    indices, samples = apply_fir_filter(signal["indices"], signal["samples"], filter_indices, coefficients)
+    name = specs["type"] + " filtered (" + window_name + ", N=" + str(N) + ")"
+    add_result_to_list(filter_indices, coefficients, specs["type"] + " coefficients (N=" + str(N) + ")", 7)
+    add_result_to_list(indices, samples, name, 7)
+
+    file_name = filedialog.asksaveasfilename(title="Save filter coefficients", defaultextension=".txt",
+                                             initialfile=specs["type"].replace(" ", "_") + "_coefficients.txt",
+                                             filetypes=[("Text Files", "*.txt")])
+    if file_name:
+        try:
+            save_coefficients(file_name, filter_indices, coefficients)
+            set_status(name + " - coefficients saved to " + file_name, "ok")
+        except OSError as error:
+            messagebox.showerror("FIR Filtering", str(error))
+    return indices, samples
+
+# ==================== TASK 4, 5, 6 AND 7 TESTS ====================
 def run_task4_tests():
     print("\n===== TASK 4 TESTS: TIME DOMAIN =====")
     try:
@@ -1116,6 +1335,67 @@ def run_task6_tests():
         print("Task 6 tests could not be completed:", error)
     print("===== TASK 6 TESTS FINISHED =====")
 
+# Gain of a symmetric filter at normalized frequency f: h(0) + 2 * sum of h(n) * cos(2*pi*f*n)
+def fir_gain(indices, coefficients, f):
+    return abs(sum(h * math.cos(2 * math.pi * f * n) for n, h in zip(indices, coefficients)))
+
+def run_task7_tests():
+    print("\n===== TASK 7 TESTS: FIR FILTERING =====")
+    try:
+        # Worked example: fs 8000, fc 1500, 50 dB, TB 500 -> Hamming, N = 3.3 / 0.0625 = 52.8 -> 53,
+        # fc' = (1500 + 250) / 8000 = 0.21875
+        indices, h, window_name, N = design_fir_filter("Low pass", 8000, 50, 500, 1500)
+        compare_test_values("Low pass: Hamming chosen and N = 53", [window_name == "Hamming", N], [True, 53])
+        compare_test_values("Low pass: h(0), h(1), h(2), h(3)", h[26:30],
+                            [0.4375, 0.31119, 0.06012, -0.08568], 0.0001)
+        compare_test_values("Low pass: indices -26 .. 26", [indices[0], indices[-1]], [-26, 26])
+
+        # Window choice and N for each attenuation range (fs 1000, TB 50 -> delta f = 0.05)
+        expected = [(20, "Rectangular", 19), (40, "Hanning", 63), (50, "Hamming", 67), (60, "Blackman", 111)]
+        for attenuation, name, length in expected:
+            indices, h, window_name, N = design_fir_filter("Low pass", 1000, attenuation, 50, 200)
+            compare_test_values(f"{attenuation} dB: {name}, N = {length}",
+                                [window_name == name, N], [True, length])
+
+        # Every filter type: odd N, symmetric coefficients, and the frequency response meets the specs
+        # (gain close to 1 in the pass band, below 10^(-delta s / 20) in the stop band)
+        cases = [
+            ("Low pass", 8000, 50, 500, 1500, None, [(0, 1500)], [(2000, 4000)]),
+            ("High pass", 8000, 70, 500, 1500, None, [(1500, 4000)], [(0, 1000)]),
+            ("Band pass", 1000, 60, 50, 150, 250, [(150, 250)], [(0, 100), (300, 500)]),
+            ("Band stop", 1000, 60, 20, 150, 250, [(0, 150), (250, 500)], [(170, 230)]),
+        ]
+        for filter_type, fs, attenuation, tb, f1, f2, pass_bands, stop_bands in cases:
+            indices, h, window_name, N = design_fir_filter(filter_type, fs, attenuation, tb, f1, f2)
+            symmetric = all(abs(h[i] - h[-1 - i]) < 1e-12 for i in range(len(h)))
+            compare_test_values(f"{filter_type}: N odd and coefficients symmetric",
+                                [N % 2 == 1, symmetric, len(h) == N], [True, True, True])
+            limit = 10 ** (-attenuation / 20)
+            pass_gains = [fir_gain(indices, h, f / fs) for low, high in pass_bands
+                          for f in [low + (high - low) * step / 50 for step in range(51)]]
+            stop_gains = [fir_gain(indices, h, f / fs) for low, high in stop_bands
+                          for f in [low + (high - low) * step / 50 for step in range(51)]]
+            compare_test_values(f"{filter_type}: pass band gain close to 1",
+                                [max(abs(g - 1) for g in pass_gains) < 0.02], [True])
+            compare_test_values(f"{filter_type}: stop band attenuation >= {attenuation} dB",
+                                [max(stop_gains) <= limit], [True])
+
+        # Filtering a signal: a slow and a fast sine through a low pass keeps only the slow one
+        fs = 1000
+        slow = [math.sin(2 * math.pi * 20 * n / fs) for n in range(400)]
+        mixed = [slow[n] + math.sin(2 * math.pi * 300 * n / fs) for n in range(400)]
+        f_indices, h, window_name, N = design_fir_filter("Low pass", fs, 50, 50, 50)
+        out_indices, out_samples = apply_fir_filter(list(range(400)), mixed, f_indices, h)
+        half = (N - 1) // 2
+        # Compare away from the edges, where the filter fully overlaps the signal
+        middle = [out_samples[n + half] for n in range(N, 400 - N)]
+        compare_test_values("Filtering removes the 300 Hz component",
+                            middle, [slow[n] for n in range(N, 400 - N)], 0.01)
+        compare_test_values("Filtered signal length = N1 + N - 1", [len(out_samples)], [400 + N - 1])
+    except (OSError, ValueError, IndexError) as error:
+        print("Task 7 tests could not be completed:", error)
+    print("===== TASK 7 TESTS FINISHED =====")
+
 # ==================== TESTING ====================
 
 def run_tests():
@@ -1175,6 +1455,9 @@ def run_tests():
 
     # Task 6 (correlation) tests
     run_task6_tests()
+
+    # Task 7 (FIR filtering) tests
+    run_task7_tests()
 
     signals.clear()
     signals.extend(old_signals)
@@ -1305,7 +1588,7 @@ def apply_ttk_theme():
                     bordercolor=T("grid"), padding=6)
     style.map("TButton", background=[("active", T("select"))])
     # One button style and one group-border style per task, each in the task's accent color
-    for task in range(1, 7):
+    for task in range(1, 8):
         accent = task_color(task)
         button_style = "Task" + str(task) + ".TButton"
         style.configure(button_style, background=accent, foreground=T("btn_text"),
@@ -1409,6 +1692,8 @@ time_menu.add_command(label="Delay Folded Signal by k", command=delay_folded_sig
 time_menu.add_command(label="Advance Folded Signal by k", command=advance_folded_signal)
 time_menu.add_separator()
 time_menu.add_command(label="Remove DC Component", command=remove_dc_time_domain)
+time_menu.add_separator()
+time_menu.add_command(label="Filtering (FIR Filter)", command=fir_filtering)
 menu_bar.add_cascade(label="Time Domain", menu=time_menu)
 
 # Task 5
@@ -1433,6 +1718,7 @@ test_menu.add_command(label="Run Task 3 Tests", command=lambda: run_with_report(
 test_menu.add_command(label="Run Task 4 Tests", command=lambda: run_with_report("Task 4 Tests", run_task4_tests))
 test_menu.add_command(label="Run Task 5 Tests", command=lambda: run_with_report("Task 5 Tests", run_task5_tests))
 test_menu.add_command(label="Run Task 6 Tests", command=lambda: run_with_report("Task 6 Tests", run_task6_tests))
+test_menu.add_command(label="Run Task 7 Tests", command=lambda: run_with_report("Task 7 Tests", run_task7_tests))
 menu_bar.add_cascade(label="Testing", menu=test_menu)
 
 window.config(menu=menu_bar)
@@ -1447,7 +1733,7 @@ header_frame.pack(side=tk.TOP, fill=tk.X, padx=10, pady=(8, 4))
 title_label = tk.Label(header_frame, text="SIGNAL PROCESSING FRAMEWORK", font=("Consolas", 15, "bold"))
 title_label.pack(side=tk.LEFT)
 task_chips = {}
-for task in range(6, 0, -1):
+for task in range(7, 0, -1):
     chip = tk.Label(header_frame, text=" " + str(task) + " " + TASK_NAMES[task] + " ",
                     font=("Segoe UI", 8, "bold"))
     chip.pack(side=tk.RIGHT, padx=2)
@@ -1457,7 +1743,7 @@ for task in range(6, 0, -1):
 accent_bar = tk.Frame(window, height=3)
 accent_bar.pack(side=tk.TOP, fill=tk.X)
 accent_segments = {}
-for task in range(1, 7):
+for task in range(1, 8):
     segment = tk.Frame(accent_bar, height=3)
     segment.pack(side=tk.LEFT, fill=tk.X, expand=True)
     accent_segments[task] = segment
@@ -1537,6 +1823,12 @@ make_button(group, "Cross-Correlation", cross_correlation, 6)
 make_button(group, "Auto-Correlation", auto_correlation, 6)
 make_button(group, "Periodic Correlation (diff. lengths)", periodic_cross_correlation, 6)
 make_button(group, "Time Delay Analysis", time_delay_analysis, 6)
+
+# --- Tab 5: Task 7 ---
+tab_filtering = ttk.Frame(tabs, padding=6)
+tabs.add(tab_filtering, text="Task 7")
+group = make_group(tab_filtering, "Task 7: Filtering", 7)
+make_button(group, "FIR Filter (Low / High / Band)", fir_filtering, 7)
 
 # Tests button below the tabs
 ttk.Button(side_panel, text="Run All Tests", command=run_all_tests_report).pack(fill=tk.X, pady=(8, 0))

@@ -19,6 +19,13 @@ A Python-based signal processing framework developed for DSP lab tasks. The proj
 - Quantize samples using a specified number of levels or bits.
 - Calculate quantization interval indices, binary encodings, quantized values, and quantization errors.
 
+### Task 7 — FIR Filtering (Time Domain menu)
+- Design low pass, high pass, band pass and band stop FIR filters with the window method.
+- Specifications: sampling frequency, cut-off frequency (f1 and f2 for band filters), stop band attenuation and transition band.
+- The window (rectangular, Hanning, Hamming or Blackman) is chosen from the attenuation, and N is computed from the window and the transition band and made odd.
+- Cut-off frequencies are shifted by half the transition band and normalized by the sampling frequency.
+- The symmetric coefficients are convolved with the selected signal, the result is plotted, and the coefficients are saved to a text file.
+
 ## Technologies
 - Python
 - Tkinter for the desktop interface
