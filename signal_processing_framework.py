@@ -932,10 +932,13 @@ def normalized_correlation(samples1, samples2):
         result_samples.append(total / denominator)
     return list(range(count)), result_samples
 
-# Periodic signals of different lengths: append zeros to the shorter one
-# so both have the length of the longer one, then correlate as above.
+# Signals of different lengths: append zeros to BOTH signals until each has N1 + N2 - 1 samples
+# (the number of values in the correlation result), then correlate as above.
+# Signals with the same length are used as they are (N samples, circular correlation).
 def pad_to_same_length(samples1, samples2):
-    count = max(len(samples1), len(samples2))
+    if len(samples1) == len(samples2):
+        return samples1[:], samples2[:]
+    count = len(samples1) + len(samples2) - 1
     return (samples1 + [0] * (count - len(samples1)),
             samples2 + [0] * (count - len(samples2)))
 
@@ -1306,94 +1309,76 @@ def run_task5_tests():
 def run_task6_tests():
     print("\n===== TASK 6 TESTS: CORRELATION =====")
     try:
-        import numpy as np
-        x1 = [2.0, 1.0, 0.0, 0.0, 3.0]
-        x2 = [3.0, 2.0, 1.0, 1.0, 5.0]
+        # Reference test 1: normalized cross-correlation of two signals with the same length
+        folder = "resources/task6/Point1 Correlation"
+        indices1, samples1 = read_signal_file(folder + "/Corr_input signal1.txt")
+        indices2, samples2 = read_signal_file(folder + "/Corr_input signal2.txt")
+        lags, values = normalized_correlation(samples1, samples2)
+        compare_test_signal("Cross-Correlation (same length)", lags, values,
+                            folder + "/CorrOutput.txt", 0.001)
 
-        # Autocorrelation: lag 0 must be exactly 1
-        lags, auto = normalized_correlation(x1, x1)
-        compare_test_values("Auto-Correlation (lag 0 = 1)", [auto[0]], [1.0])
-
-        # Cross-correlation compared with an independent FFT-based calculation
-        lags, cross = normalized_correlation(x1, x2)
-        fft_result = np.real(np.fft.ifft(np.conj(np.fft.fft(x1)) * np.fft.fft(x2)))
-        fft_result = fft_result / math.sqrt(sum(v * v for v in x1) * sum(v * v for v in x2))
-        compare_test_values("Cross-Correlation (vs FFT method)", cross, list(fft_result))
-
-        # Periodic signals of different lengths: [1, 2, 3, 4] with [1, 1] (padded to [1, 1, 0, 0])
-        # Worked by hand: [3, 5, 7, 5] / sqrt(30 * 2)
-        lags, periodic = periodic_normalized_correlation([1.0, 2.0, 3.0, 4.0], [1.0, 1.0])
-        expected = [value / math.sqrt(60) for value in (3, 5, 7, 5)]
-        compare_test_values("Periodic Correlation (different lengths)", periodic, expected)
-
-        # Time delay: signal 2 is signal 1 delayed by 4 samples, Ts = 0.01 s -> delay 0.04 s
-        base = [math.sin(2 * math.pi * n / 20) + 0.5 * math.cos(2 * math.pi * 3 * n / 20) for n in range(20)]
-        delayed = [base[(n - 4) % 20] for n in range(20)]
-        lag, delay, lags, values = find_time_delay(base, delayed, 0.01)
-        compare_test_values("Time Delay Analysis (expected 0.04 s)", [lag, delay], [4, 0.04])
-    except (OSError, ValueError, IndexError, ImportError) as error:
+        # Reference test 2: normalized cross-correlation of periodic signals with different lengths
+        folder = "resources/task6/Correlation (different length)"
+        indices1, samples1 = read_signal_file(folder + "/Corr_input signal1.txt")
+        indices2, samples2 = read_signal_file(folder + "/Corr_input signal2.txt")
+        lags, values = periodic_normalized_correlation(samples1, samples2)
+        compare_test_signal("Periodic Cross-Correlation (different lengths)", lags, values,
+                            folder + "/CorrOutput.txt", 0.001)
+    except (OSError, ValueError, IndexError) as error:
         print("Task 6 tests could not be completed:", error)
+        print("Make sure the folders inside resources/task6/ exist.")
     print("===== TASK 6 TESTS FINISHED =====")
 
-# Gain of a symmetric filter at normalized frequency f: h(0) + 2 * sum of h(n) * cos(2*pi*f*n)
-def fir_gain(indices, coefficients, f):
-    return abs(sum(h * math.cos(2 * math.pi * f * n) for n, h in zip(indices, coefficients)))
+# Reads a "Filter Specifications.txt" file: lines such as  FS = 8000  become {"FS": "8000"}
+def read_filter_specifications(file_name):
+    specifications = {}
+    with open(file_name, "r") as file:
+        for line in file:
+            if "=" in line:
+                key, value = line.split("=", 1)
+                specifications[key.strip()] = value.strip()
+    return specifications
 
 def run_task7_tests():
     print("\n===== TASK 7 TESTS: FIR FILTERING =====")
+    folder = "resources/task7/FIR test cases"
+    # (test case number, expected file, input signal)
+    # No input signal: the test compares the coefficients.
+    # With an input signal: the test filters it and compares the filtered signal.
+    cases = [
+        (1, "LPFCoefficients.txt", None),
+        (2, "ecg_low_pass_filtered.txt", "ecg400.txt"),
+        (3, "HPFCoefficients.txt", None),
+        (4, "ecg_high_pass_filtered.txt", "ecg400.txt"),
+        (5, "BPFCoefficients.txt", None),
+        (6, "ecg_band_pass_filtered.txt", "ecg400.txt"),
+        (7, "BSFCoefficients.txt", None),
+        (8, "ecg_band_stop_filtered.txt", "ecg400.txt"),
+    ]
     try:
-        # Worked example: fs 8000, fc 1500, 50 dB, TB 500 -> Hamming, N = 3.3 / 0.0625 = 52.8 -> 53,
-        # fc' = (1500 + 250) / 8000 = 0.21875
-        indices, h, window_name, N = design_fir_filter("Low pass", 8000, 50, 500, 1500)
-        compare_test_values("Low pass: Hamming chosen and N = 53", [window_name == "Hamming", N], [True, 53])
-        compare_test_values("Low pass: h(0), h(1), h(2), h(3)", h[26:30],
-                            [0.4375, 0.31119, 0.06012, -0.08568], 0.0001)
-        compare_test_values("Low pass: indices -26 .. 26", [indices[0], indices[-1]], [-26, 26])
-
-        # Window choice and N for each attenuation range (fs 1000, TB 50 -> delta f = 0.05)
-        expected = [(20, "Rectangular", 19), (40, "Hanning", 63), (50, "Hamming", 67), (60, "Blackman", 111)]
-        for attenuation, name, length in expected:
-            indices, h, window_name, N = design_fir_filter("Low pass", 1000, attenuation, 50, 200)
-            compare_test_values(f"{attenuation} dB: {name}, N = {length}",
-                                [window_name == name, N], [True, length])
-
-        # Every filter type: odd N, symmetric coefficients, and the frequency response meets the specs
-        # (gain close to 1 in the pass band, below 10^(-delta s / 20) in the stop band)
-        cases = [
-            ("Low pass", 8000, 50, 500, 1500, None, [(0, 1500)], [(2000, 4000)]),
-            ("High pass", 8000, 70, 500, 1500, None, [(1500, 4000)], [(0, 1000)]),
-            ("Band pass", 1000, 60, 50, 150, 250, [(150, 250)], [(0, 100), (300, 500)]),
-            ("Band stop", 1000, 60, 20, 150, 250, [(0, 150), (250, 500)], [(170, 230)]),
-        ]
-        for filter_type, fs, attenuation, tb, f1, f2, pass_bands, stop_bands in cases:
-            indices, h, window_name, N = design_fir_filter(filter_type, fs, attenuation, tb, f1, f2)
-            symmetric = all(abs(h[i] - h[-1 - i]) < 1e-12 for i in range(len(h)))
-            compare_test_values(f"{filter_type}: N odd and coefficients symmetric",
-                                [N % 2 == 1, symmetric, len(h) == N], [True, True, True])
-            limit = 10 ** (-attenuation / 20)
-            pass_gains = [fir_gain(indices, h, f / fs) for low, high in pass_bands
-                          for f in [low + (high - low) * step / 50 for step in range(51)]]
-            stop_gains = [fir_gain(indices, h, f / fs) for low, high in stop_bands
-                          for f in [low + (high - low) * step / 50 for step in range(51)]]
-            compare_test_values(f"{filter_type}: pass band gain close to 1",
-                                [max(abs(g - 1) for g in pass_gains) < 0.02], [True])
-            compare_test_values(f"{filter_type}: stop band attenuation >= {attenuation} dB",
-                                [max(stop_gains) <= limit], [True])
-
-        # Filtering a signal: a slow and a fast sine through a low pass keeps only the slow one
-        fs = 1000
-        slow = [math.sin(2 * math.pi * 20 * n / fs) for n in range(400)]
-        mixed = [slow[n] + math.sin(2 * math.pi * 300 * n / fs) for n in range(400)]
-        f_indices, h, window_name, N = design_fir_filter("Low pass", fs, 50, 50, 50)
-        out_indices, out_samples = apply_fir_filter(list(range(400)), mixed, f_indices, h)
-        half = (N - 1) // 2
-        # Compare away from the edges, where the filter fully overlaps the signal
-        middle = [out_samples[n + half] for n in range(N, 400 - N)]
-        compare_test_values("Filtering removes the 300 Hz component",
-                            middle, [slow[n] for n in range(N, 400 - N)], 0.01)
-        compare_test_values("Filtered signal length = N1 + N - 1", [len(out_samples)], [400 + N - 1])
-    except (OSError, ValueError, IndexError) as error:
+        for number, expected_file, input_file in cases:
+            case_folder = folder + "/Testcase " + str(number)
+            specs = read_filter_specifications(case_folder + "/Filter Specifications.txt")
+            # Low pass and high pass give FC; band pass and band stop give F1 and F2
+            if "FC" in specs:
+                f1, f2 = float(specs["FC"]), None
+            else:
+                f1, f2 = float(specs["F1"]), float(specs["F2"])
+            filter_indices, coefficients, window_name, N = design_fir_filter(
+                specs["FilterType"], float(specs["FS"]), float(specs["StopBandAttenuation"]),
+                float(specs["TransitionBand"]), f1, f2)
+            name = "Testcase " + str(number) + " (" + specs["FilterType"] + ")"
+            if input_file is None:
+                compare_test_signal(name + " coefficients", filter_indices, coefficients,
+                                    case_folder + "/" + expected_file, 0.001)
+            else:
+                indices, samples = read_signal_file(case_folder + "/" + input_file)
+                out_indices, out_samples = apply_fir_filter(indices, samples, filter_indices, coefficients)
+                compare_test_signal(name + " filtered signal", out_indices, out_samples,
+                                    case_folder + "/" + expected_file, 0.01)
+    except (OSError, ValueError, IndexError, KeyError) as error:
         print("Task 7 tests could not be completed:", error)
+        print("Make sure the folders inside resources/task7/ exist.")
     print("===== TASK 7 TESTS FINISHED =====")
 
 # ==================== TESTING ====================
